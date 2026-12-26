@@ -182,15 +182,6 @@ def drop_slides(prs: Presentation, keep: set[int]) -> None:
         sldIdLst.remove(sldId)
 
 
-def move_slide(prs: Presentation, frm: int, to: int) -> None:
-    """슬라이드를 frm(1-based)에서 to(1-based)로 옮긴다."""
-    sldIdLst = prs.slides._sldIdLst
-    ids = list(sldIdLst)
-    node = ids[frm - 1]
-    sldIdLst.remove(node)
-    sldIdLst.insert(to - 1, node)
-
-
 # ── 노트 텍스트박스 ───────────────────────────────────────────────────────────
 def note_key(x_cm: float, y_cm: float, slide_w_cm: float) -> str:
     """텍스트박스의 위치로 어느 노트 칸인지 정한다 (십자뷰의 네 모서리).
@@ -208,23 +199,6 @@ def note_key(x_cm: float, y_cm: float, slide_w_cm: float) -> str:
         # 십자뷰 아래칸(12.72cm~)까지 내려온 것만 좌하단이다. 그 위는 ① 아래 칸.
         return NOTE_LL if y_cm >= 12.0 else NOTE_SOAP
     return NOTE_NEXT                # ⑤ 우하단 — n) 다음
-
-
-def name_note_boxes(slide, slide_w_cm: float) -> dict[str, str]:
-    """
-    노트 슬라이드의 텍스트박스에 의미 있는 이름을 붙인다.
-    반환: {의미이름: 원래이름}
-    """
-    renamed: dict[str, str] = {}
-    for sh in slide.shapes:
-        if not sh.has_text_frame:
-            continue
-        key = note_key(emu_to_cm(sh.left), emu_to_cm(sh.top), slide_w_cm)
-        if key in renamed:      # 같은 자리에 둘이면 첫 번째만 쓴다
-            continue
-        renamed[key] = sh.name
-        sh.name = key
-    return renamed
 
 
 def _run_font(shape) -> dict:

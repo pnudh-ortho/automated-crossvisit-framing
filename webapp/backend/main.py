@@ -49,7 +49,7 @@ import storage as S
 import template as T
 from classify import load_classifier
 from coords import (EMU_PER_CM, EditorState, Placement, WindowCm, apply_cover_clamp,
-                    cover_base_ext_cm, cover_fit_placement, editor_to_placement,
+                    cover_base_ext_cm, editor_to_placement,
                     emu_to_cm, flip_editor_v, placement_from_photo_affine)
 
 BACKEND_DIR = Path(__file__).resolve().parent
@@ -57,6 +57,11 @@ FRONTEND_DIR = BACKEND_DIR.parent / "frontend"
 
 cfg = C.load_config()
 classifier = load_classifier(cfg)
+# 식별자 형식(config.yaml) — 폴더·PPT 이름을 읽는 모든 자리가 같은 값을 쓴다
+_ID_RULES = dict(hospital_digits=cfg.identifiers.hospital_id.digits,
+                 ortho_digits=cfg.identifiers.ortho_id.digits,
+                 name_regex=cfg.identifiers.name.allow_regex)
+
 # 자동 프레이밍 모델. 없으면 None 이고 초진은 종전대로 cover-fit 으로 놓인다.
 framer = Fr.load_framer(cfg)
 TEMPLATE_PRS = T.load_presentation(cfg.resolve(cfg.paths.template_pptx))
@@ -65,7 +70,7 @@ Rd.set_slot_windows(SLOT_WINDOWS)
 
 # 정합 모델을 기동 때 미리 올린다 — 첫 분류 요청만 수 초 느려지는 걸 막는다.
 # 실패해도 서버는 뜬다: 정합을 건너뛰고 프레이밍 모델이 받는다.
-_REG_READY = Reg.warmup()
+Reg.warmup()
 
 
 def _imread(path) -> np.ndarray | None:
@@ -1812,12 +1817,6 @@ class RevisitReq(BaseModel):
     ppt_path: str
 
 
-class AssignReq(BaseModel):
-    session_id: str
-    photo_id: str
-    slot: str | None   # SLOT_* | 'FACE' | None(제거)
-
-
 class AdjustReq(BaseModel):
     session_id: str
     slot: str
@@ -2039,9 +2038,7 @@ def session_first(req: FirstReq):
     try:
         ids = N.validate_identifiers(
             req.name, req.hospital_id, req.ortho_id,
-            hospital_digits=cfg.identifiers.hospital_id.digits,
-            ortho_digits=cfg.identifiers.ortho_id.digits,
-            name_regex=cfg.identifiers.name.allow_regex,
+            **_ID_RULES,
             require_hospital=False)
     except N.NamingError as e:
         raise HTTPException(400, str(e))
@@ -2188,9 +2185,7 @@ def _scan_patient(d: Path, deep: bool = True) -> dict | None:
     try:
         ids = _parse_folder(
             d.name,
-            hospital_digits=cfg.identifiers.hospital_id.digits,
-            ortho_digits=cfg.identifiers.ortho_id.digits,
-            name_regex=cfg.identifiers.name.allow_regex, label="폴더명")
+            **_ID_RULES, label="폴더명")
     except N.NamingError:
         return None
     entries = _patient_ppts(d, ids.ortho_id)   # 하위 폴더 정리 환자 — 두 단계까지
@@ -2233,10 +2228,7 @@ def _scan_patient(d: Path, deep: bool = True) -> dict | None:
         "visit_word": (scan.get("label_fp") or {}).get("word"),
         # 새 슬라이드를 **어느 장 뒤에** 넣을지. 날짜가 가장 늦은 차수 슬라이드다 —
         # "몇 번째가 된다" 보다 "몇 번 뒤" 가 사람이 슬라이드를 세는 방식이다.
-        "suggest_after": (max(scan["visits"],
-                              key=lambda v: (N.letter_to_num(v["visit"]),
-                                             v["slide_no"]))["slide_no"]
-                          if scan["visits"] else None),
+        "suggest_after": _prev_visit_slide_no(scan),
         # PPT 를 못 찾았을 때: 폴더의 PPT 파일마다 못 알아본 이유 한 줄.
         # 왜 안 붙는지 아무도 모르는 채 새 PPT 가 생기는 것을 막는다.
         "ppt_diag": ([] if ppt_name else
@@ -2342,9 +2334,7 @@ def ppt_preview(folder: str):
     d = _patient_path(folder)
     try:
         ids = _parse_folder(d.name,
-                            hospital_digits=cfg.identifiers.hospital_id.digits,
-                            ortho_digits=cfg.identifiers.ortho_id.digits,
-                            name_regex=cfg.identifiers.name.allow_regex,
+                            **_ID_RULES,
                             label="폴더명")
     except N.NamingError:
         raise HTTPException(404, "폴더명이 규칙에 맞지 않습니다")
@@ -2570,9 +2560,7 @@ def folder_contents(folder: str):
     try:
         ids = _parse_folder(
             d.name,
-            hospital_digits=cfg.identifiers.hospital_id.digits,
-            ortho_digits=cfg.identifiers.ortho_id.digits,
-            name_regex=cfg.identifiers.name.allow_regex, label="폴더명")
+            **_ID_RULES, label="폴더명")
     except N.NamingError:
         ids = None
 
@@ -2669,9 +2657,7 @@ def folder_rename(req: FolderRenameReq):
     # 고쳤는데 사라진 것처럼 보인다.
     try:
         _parse_folder(name, label="폴더명",
-                      hospital_digits=cfg.identifiers.hospital_id.digits,
-                      ortho_digits=cfg.identifiers.ortho_id.digits,
-                      name_regex=cfg.identifiers.name.allow_regex)
+                      **_ID_RULES)
     except N.NamingError as e:
         raise HTTPException(400, str(e))
 
@@ -2709,9 +2695,7 @@ def session_open(req: OpenReq):
     차수와 모드는 폴더 내용에서 서버가 판정한다.
     """
     root = ROOT
-    dig = dict(hospital_digits=cfg.identifiers.hospital_id.digits,
-               ortho_digits=cfg.identifiers.ortho_id.digits,
-               name_regex=cfg.identifiers.name.allow_regex)
+    dig = _ID_RULES
 
     if req.folder:
         d = _patient_path(req.folder)
@@ -3070,7 +3054,7 @@ def drop_all_photos(sid: str):
 def drop_photo(sid: str, pid: str):
     s = get_session(sid)
     photo = _photo(s, pid)
-    _unassign(s, pid)
+    _detach(s, pid)
     s.photos = [p for p in s.photos if p.id != pid]
     photo.path.unlink(missing_ok=True)
     _resync_faces(s)
@@ -3124,7 +3108,7 @@ def _classify(s: "Session", targets: list[Photo]) -> None:
             photo.badge = "low"
     for key, lst in s.bins.items():
         if key != "FACE":
-            lst.sort(key=lambda pid: -_conf(s, pid))
+            lst.sort(key=lambda pid: -_photo(s, pid).confidence)
 
     # 얼굴도 촬영 순서대로 한 번 놓아 둔다 — 사람이 빈 판에서 시작하지 않게.
     # 상자부터 촬영순으로 세운다(/api/sort 와 같은 규칙) — 업로드 순서가 뒤섞여
@@ -3267,10 +3251,6 @@ async def upload(sid: str, files: list[UploadFile] = File(...)):
     return {"photos": [_photo_json(s, p) for p in s.photos], "review": _review_json(s)}
 
 
-def cover_fit_editor(photo, slot) -> EditorState:
-    return EditorState()  # scale=1, 중심, 무회전 = cover-fit
-
-
 def _auto_frame(s: "Session", photo, win: WindowCm, fallback_badge: str | None = None,
                 bgr=None):
     """프레이밍 모델로 초기 배치를 잡는다. 못 쓰면 cover-fit 으로 물러난다.
@@ -3282,7 +3262,7 @@ def _auto_frame(s: "Session", photo, win: WindowCm, fallback_badge: str | None =
     없는 설치본에서는 전부 cover-fit 이고 그건 종전 동작이므로 경고할 일이 아니다.
     """
     if framer is None or not framer.has(photo.label or ""):
-        photo.editor = cover_fit_editor(photo, None)
+        photo.editor = EditorState()      # cover-fit — 배율 1, 가운데, 회전 없음
         photo.framing = None
         if fallback_badge:
             photo.badge = fallback_badge
@@ -3302,7 +3282,7 @@ def _auto_frame(s: "Session", photo, win: WindowCm, fallback_badge: str | None =
         if fallback_badge:
             photo.badge = fallback_badge
     else:
-        photo.editor = cover_fit_editor(photo, None)
+        photo.editor = EditorState()      # cover-fit — 배율 1, 가운데, 회전 없음
         photo.framing = "cover"
         photo.badge = fallback_badge or "manual"
 
@@ -3313,13 +3293,6 @@ def _photo(s, pid) -> Photo:
         if p.id == pid:
             return p
     raise HTTPException(404, "사진 없음")
-
-
-def _conf(s, pid): return _photo(s, pid).confidence
-
-
-def _bin(s, key) -> list[str]:
-    return s.bins.setdefault(key, [])
 
 
 def _detach(s, pid) -> None:
@@ -3380,7 +3353,7 @@ def _put(s, photo, key, at=None) -> None:
     """상자에 넣는다. at=0이면 대표 자리, None이면 맨 뒤."""
     old = next(((k, v.index(photo.id)) for k, v in s.bins.items() if photo.id in v), None)
     _detach(s, photo.id)
-    lst = _bin(s, key)
+    lst = s.bins.setdefault(key, [])
     idx = len(lst) if at is None else max(0, min(int(at), len(lst) + 1))
     # 같은 상자 안에서 아래로 옮길 때, 빼내면서 뒤쪽 인덱스가 한 칸 당겨진다
     if old and old[0] == key and old[1] < idx:
@@ -3481,9 +3454,6 @@ def _category_of(photo) -> str | None:
     return _slot_to_class(photo.slot) or photo.label
 
 
-def _unassign(s, pid): _detach(s, pid)
-
-
 def _resync_faces(s: "Session") -> None:
     """얼굴 상자가 바뀌었으면 템플릿 자리도 따라오게 한다.
 
@@ -3504,7 +3474,7 @@ def _resync_faces(s: "Session") -> None:
     _auto_assign_faces(s)
 
 
-class AssignReq2(BaseModel):
+class AssignReq(BaseModel):
     session_id: str
     photo_id: str
     slot: str | None          # 'SLOT_*' | 'FACE' | None(=OTHERS로 빼기)
@@ -3512,7 +3482,7 @@ class AssignReq2(BaseModel):
 
 
 @app.post("/api/assign")
-def assign(req: AssignReq2):
+def assign(req: AssignReq):
     """상자 사이 이동. at=0이면 대표(슬라이드에 들어갈 사진)로 올린다."""
     s = get_session(req.session_id)
     photo = _photo(s, req.photo_id)
@@ -3881,12 +3851,10 @@ def _face_editors_json(s: Session, book: dict | None = None) -> dict:
     `book` 에 face_editors0 을 주면 같은 모양으로 **초기 구도**를 낸다.
     """
     out = {}
+    slots = _face_slots_json(s)
     for k in list(FACE_CELLS) + list(MIRROR_CELLS):
-        if k not in _face_slots_json(s):
-            continue
-        st = _face_editor(s, k, book)
-        out[k] = {"dx": round(st.dx_px, 2), "dy": round(st.dy_px, 2),
-                  "scale": round(st.scale, 4), "angle": round(st.angle_deg, 3)}
+        if k in slots:
+            out[k] = _editor_json(_face_editor(s, k, book))
     return out
 
 
@@ -4322,11 +4290,6 @@ class _DrySink:
     def stage_file(self, src: str | Path, final_name: str) -> Path:
         return Path(src)
 
-    def stage_bytes(self, data: bytes, final_name: str) -> Path:
-        dst = self.out_dir / Path(final_name).name
-        dst.write_bytes(data)
-        return dst
-
     def stage_pptx(self, prs, final_name: str) -> Path:
         # 파워포인트 제목 표시줄에서 바로 구별되게 앞에 표를 단다. 환자 폴더에
         # 들어갈 이름과 **일부러 다르게** 둔다 — 미리보기를 실수로 덱이라 여기고
@@ -4646,23 +4609,21 @@ def _revisit_insert_index(prs, scan: dict | None = None) -> int:
        늦은 장을 골랐는데, 라벨 날짜는 손으로 적다 보니 오타가 난다 — J 가 K 보다
        뒤 날짜인 덱이 실제로 있었고, 그때 새 장이 K 앞으로 들어갔다. 차수 글자는
        순서 그 자체라 그런 흔들림이 없다 (2026-08-14 결정).
-    ② 글자를 하나도 못 읽으면: PHOTO_ 이름, 또는 유효 십자뷰(가로 8cm 이상
-       사진 5장)인 마지막 장 다음.
+    ② 글자를 하나도 못 읽으면: PHOTO_ 이름, 또는 유효 십자뷰(가로 CROSS_MIN_W_CM
+       이상 사진 5장)인 마지막 장 다음.
     ③ 그것도 없으면 문서 맨 뒤.
     """
     scan = scan if scan is not None else Rd.scan_ppt_visits(prs, cfg)
     if scan["visits"]:
-        last = max(scan["visits"],
-                   key=lambda v: (N.letter_to_num(v["visit"]), v["slide_no"]))
-        return last["slide_no"]        # n 번 장 뒤 = 0-기반 삽입 위치 n
+        return _prev_visit_slide_no(scan)     # n 번 장 뒤 = 0-기반 삽입 위치 n
     last_io = -1
     for i, slide in enumerate(prs.slides):
         shapes = list(slide.shapes)
         big = sum(1 for sh in shapes
                   if getattr(sh, "shape_type", None) == 13
-                  and emu_to_cm(sh.width) >= 8.0)
+                  and emu_to_cm(sh.width) >= Rd.CROSS_MIN_W_CM)
         has_photo = any(sh.name.startswith(W.PHOTO_NAME_PREFIX) for sh in shapes)
-        if has_photo or big >= 5:      # 유효 십자뷰 기준 — 가로 8cm 이상 5장
+        if has_photo or big >= 5:      # 유효 십자뷰 기준 (ppt_reader 와 같은 폭)
             last_io = i
     return last_io + 1 if last_io >= 0 else len(prs.slides._sldIdLst)
 
@@ -5097,9 +5058,7 @@ def _parse_ppt_name(name: str):
         try:
             return N.parse_ppt_filename(
                 name, pat,
-                hospital_digits=cfg.identifiers.hospital_id.digits,
-                ortho_digits=cfg.identifiers.ortho_id.digits,
-                name_regex=cfg.identifiers.name.allow_regex)
+                **_ID_RULES)
         except N.NamingError as e:
             last = e
     raise last
@@ -5323,9 +5282,7 @@ def _apply_prefs(req: "PrefsReq", d: dict) -> None:
                                   "2" * cfg.identifiers.ortho_id.digits)
             try:
                 N.parse_pattern(N.folder_name(probe, gen), gen, label="폴더명",
-                                hospital_digits=cfg.identifiers.hospital_id.digits,
-                                ortho_digits=cfg.identifiers.ortho_id.digits,
-                                name_regex=cfg.identifiers.name.allow_regex)
+                                **_ID_RULES)
             except N.NamingError:
                 raise HTTPException(400, f"'{pat}' 형식은 폴더명을 다시 읽어낼 수 "
                                          "없습니다 — 항목 사이에 구분 문자를 넣어주세요")
@@ -5354,9 +5311,7 @@ def _apply_prefs(req: "PrefsReq", d: dict) -> None:
             try:
                 N.parse_ppt_filename(
                     N.ppt_filename(probe, gen), gen,
-                    hospital_digits=cfg.identifiers.hospital_id.digits,
-                    ortho_digits=cfg.identifiers.ortho_id.digits,
-                    name_regex=cfg.identifiers.name.allow_regex)
+                    **_ID_RULES)
             except (N.NamingError, KeyError):
                 raise HTTPException(400, f"'{pat}' 형식은 파일명을 다시 읽어낼 "
                                          "수 없습니다 — 구분 문자를 넣어주세요")
@@ -5405,9 +5360,7 @@ def pattern_check(pattern: str = "", kind: str = "folder"):
     형식마다 **생성형 변형**(순번 등 인식 전용 블록과 빈 병원번호를 뺀 모습)도
     함께 시도한다 — 그렇게 만들어진 이름도 그 형식 소속이기 때문이다.
     """
-    dig = dict(hospital_digits=cfg.identifiers.hospital_id.digits,
-               ortho_digits=cfg.identifiers.ortho_id.digits,
-               name_regex=cfg.identifiers.name.allow_regex)
+    dig = _ID_RULES
     ppt = kind == "ppt"
     if ppt:
         pat = pattern or _ppt_pattern()
@@ -5603,7 +5556,6 @@ def _route_paths(router) -> list[str]:
 
 
 def run():
-    import threading
     import webbrowser
     import uvicorn
     port = int(os.environ.get("PORT", "8000"))

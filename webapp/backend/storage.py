@@ -14,7 +14,6 @@ import json
 import os
 import shutil
 import tempfile
-import time
 from datetime import datetime
 from pathlib import Path
 
@@ -29,14 +28,6 @@ def append_audit(log_file: str | Path, record: dict) -> None:
 
 
 # ── 원본 무손상 복사 ──────────────────────────────────────────────────────────
-def copy_original(src: str | Path, dst: str | Path) -> Path:
-    """원본을 읽기만 하여 복사. 원본 파일은 변경하지 않는다."""
-    src, dst = Path(src), Path(dst)
-    dst.parent.mkdir(parents=True, exist_ok=True)
-    shutil.copyfile(src, dst)  # 메타데이터/원본 무변경
-    return dst
-
-
 # ── 원자적 확정 ───────────────────────────────────────────────────────────────
 def _keep_copy(src: Path, dst: Path) -> None:
     """덮어쓰기 전에 있던 파일을 붙들어 둔다. 하드링크면 복사가 없고 원래 이름도 그대로다."""
@@ -65,7 +56,6 @@ class Transaction:
         self.overwrite = overwrite
         self._staged: list[tuple[Path, str]] = []  # (staged_path, final_name)
         self._tmp: Path | None = None
-        self._committed = False
         self._lost = False
 
     def __enter__(self) -> "Transaction":
@@ -78,14 +68,6 @@ class Transaction:
         dst = self._tmp / final_name
         dst.parent.mkdir(parents=True, exist_ok=True)   # "raw/…" 같은 하위 경로 허용
         shutil.copy2(str(src), str(dst))   # 촬영시각(mtime)을 보존한다
-        self._staged.append((dst, final_name))
-        return dst
-
-    def stage_bytes(self, data: bytes, final_name: str) -> Path:
-        dst = self._tmp / final_name
-        dst.parent.mkdir(parents=True, exist_ok=True)   # "사진/…" 같은 하위 경로 허용
-        with open(dst, "wb") as f:
-            f.write(data)
         self._staged.append((dst, final_name))
         return dst
 
@@ -113,7 +95,6 @@ class Transaction:
                 target.parent.mkdir(parents=True, exist_ok=True)
                 os.replace(str(staged), str(target))  # 같은 FS면 원자적 rename
                 undo.append((target, old))
-            self._committed = True
             return [t for t, _old in undo]
         except BaseException:
             # 부분 이동 롤백 — 새로 생긴 것은 지우고, **덮어쓴 것은 있던 파일로 되돌린다.**
@@ -136,5 +117,3 @@ class Transaction:
         return False
 
 
-def patient_dir_path(root: str | Path, folder_name: str) -> Path:
-    return Path(root) / folder_name

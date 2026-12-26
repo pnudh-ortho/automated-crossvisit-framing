@@ -45,7 +45,6 @@ body{
 }
 :focus-visible{outline:2px solid var(--accent); outline-offset:2px;}
 
-.eyebrow{font:600 12px/1 var(--f-ui); color:var(--ink3);}
 /* 인라인 SVG 아이콘 — 이모지는 OS 마다 다르게 보여 쓰지 않는다 */
 svg.i{width:15px; height:15px; stroke:currentColor; fill:none; stroke-width:1.8;
   stroke-linecap:round; stroke-linejoin:round; flex:none; vertical-align:-3px;}
@@ -127,7 +126,6 @@ svg.i{width:15px; height:15px; stroke:currentColor; fill:none; stroke-width:1.8;
   background:var(--panel); border-right:1px solid var(--edge);
   padding:16px 12px 14px; display:flex; flex-direction:column; gap:4px; min-height:0;
 }
-.rail > .eyebrow{display:block; padding:0 10px; margin-bottom:6px;}
 /* 사이드바 하단 로고. JPG 라 배경이 오프화이트다 — 다크에선 반전해 패널색에
    녹이고, hue-rotate(180)으로 빨강·초록 점의 색상은 되살린다. */
 .rail-logo{margin-top:auto; width:100%; height:auto; display:block;
@@ -176,7 +174,6 @@ svg.i{width:15px; height:15px; stroke:currentColor; fill:none; stroke-width:1.8;
   box-shadow:var(--shadow); min-height:0;
 }
 .card.grow{flex:1; display:flex; flex-direction:column;}
-.card.pad{padding:15px 17px;}
 
 .sec{padding:14px 16px; min-height:0;}
 .sec + .sec{border-top:1px solid var(--edge-soft);}
@@ -502,7 +499,6 @@ svg.i{width:15px; height:15px; stroke:currentColor; fill:none; stroke-width:1.8;
 .prow[aria-pressed="true"]{background:var(--accent-soft); border-left-color:var(--accent);}
 .prow[aria-pressed="true"] .hist b{color:var(--link);}
 .prow .hist .none{font-family:var(--f-ui);}
-.prow .flag{color:var(--warn); font-size:12.5px; font-family:var(--f-ui);}
 .empty{padding:26px 14px; text-align:center; color:var(--ink3); font-size:13.5px;}
 /* 규칙 밖 폴더는 목록에서 빠진다 — 조용히 사라지면 자료가 없어진 걸로 오해하므로
    접힌 한 줄만 남기고, 눌렀을 때 어떤 폴더인지 펼친다. */
@@ -525,7 +521,6 @@ svg.i{width:15px; height:15px; stroke:currentColor; fill:none; stroke-width:1.8;
    자리가 없을 때만(아주 낮은 창) 패널이 스크롤된다. */
 .detail > .sec-folder{flex:1 1 auto; min-height:170px;
   display:flex; flex-direction:column;}
-.detail .panel + .panel{margin-top:0;}
 /* 첫 섹션 = 신원 · 내원 · 이번 진행 · 사진. 세로로 쌓는다(두 열로 나누지 않는다). */
 .hero{display:flex; flex-direction:column; gap:12px;}
 .idline{display:flex; align-items:center; gap:10px; min-width:0;}
@@ -645,42 +640,9 @@ svg.i{width:15px; height:15px; stroke:currentColor; fill:none; stroke-width:1.8;
 .dzrow .btn.lg{height:auto; min-height:104px;}
 .dzrow .btn.primary:disabled{background:var(--edge-soft); color:var(--ink3); border-color:var(--edge-soft); box-shadow:none;}
 /* 세로 타임라인 — 위가 첫 진료, 아래가 마지막 진료. 사이는 눌러서 펼친다. */
-.tl{margin:14px 0 0; padding-left:12px; border-left:2px solid var(--edge);}
-.tl-node{display:flex; align-items:baseline; gap:9px; flex-wrap:wrap; padding:3px 0;}
-.tl-node b{font:700 14px/1 var(--f-ui); color:var(--link);}
-.tl-date{font:14px/1 var(--f-ui); color:var(--ink);}
-.tl-ago{font:13px/1 var(--f-ui); color:var(--ink3);}
-.tl-more{
-  display:block; margin:5px 0; padding:4px 10px;
-  border:1px solid var(--edge); border-radius:7px; background:var(--panel2);
-  font:inherit; font-size:13px; color:var(--ink2); cursor:pointer;
-}
-.tl-more:hover{border-color:var(--accent); color:var(--ink);}
 .tl-none{margin:14px 0 0; font-size:13.5px; color:var(--ink3);}
 
 /* 재진 이력 창 */
-.histlist{
-  max-height:min(46vh,320px); overflow:auto; margin-top:12px;
-  border:1px solid var(--edge); border-radius:8px; background:var(--panel2);
-}
-.hrow{
-  display:grid; grid-template-columns:26px 82px 1fr auto; gap:10px; align-items:baseline;
-  padding:8px 12px; border-bottom:1px solid var(--edge-soft); font-size:13.5px;
-}
-.hrow:last-child{border-bottom:0;}
-.hrow b{font:700 14px/1 var(--f-ui); color:var(--link);}
-.hrow .hd{color:var(--ink);}
-.hrow .ha{color:var(--ink3); font:13px/1 var(--f-ui);}
-.hrow .hn{font:12.5px/1 var(--f-ui); color:var(--ink3);}
-.facts{display:grid; grid-template-columns:auto 1fr; gap:9px 14px;
-  margin:16px 0; align-items:baseline; font-size:14px;}
-.facts dt{font:600 12.5px/1.6 var(--f-ui); color:var(--ink3);}
-.facts dd{margin:0; color:var(--ink);}
-.vchips{display:flex; gap:4px; flex-wrap:wrap; align-items:center;}
-.vchip{font:700 12.5px/1 var(--f-ui); padding:4px 7px; border-radius:6px;
-  border:1px solid var(--edge); background:var(--panel2); color:var(--ink2);}
-.vchip.next{background:var(--accent-soft); border-color:var(--accent-soft); color:var(--accent);}
-.arrow{color:var(--ink3); font-size:13px; margin:0 2px;}
 .note{
   border-radius:8px; padding:9px 12px; font-size:13.5px; line-height:1.6;
   background:var(--warn-soft); border:1px solid var(--warn); color:var(--ink);
@@ -880,25 +842,7 @@ svg.i{width:15px; height:15px; stroke:currentColor; fill:none; stroke-width:1.8;
 /* ── 차수 확인 줄 — 자동분류 전에 사람이 한 번 보는 곳 ─────────────────────── */
 /* 이름표(왼쪽)와 미리보기(오른쪽) **아래** 한 줄을 통째로 쓴다 — 이 줄이
    이름표 안에 있으면 그 칸이 넓어져 미리보기가 다음 줄로 밀려난다. */
-.idsec > .vconfirm{flex:1 1 100%;}
-.vconfirm{margin-top:10px; padding:8px 11px; border:1px solid var(--edge-soft);
-  border-radius:8px; background:var(--panel2); font-size:13px; color:var(--ink2);
-  display:flex; flex-wrap:wrap; gap:6px 16px; align-items:center;}
-.vconfirm .vc-known{flex:1 1 100%;}
-.vconfirm .vc-known b{color:var(--ink);}
-.vconfirm .vc-known i{font:11.5px var(--f-ui); color:var(--ink3); font-style:normal;}
-.vconfirm .vc-warn{flex:1 1 100%; color:var(--warn);}
-.vconfirm label{display:inline-flex; gap:7px; align-items:center; white-space:nowrap;}
-.vconfirm input{width:64px; font:inherit; font-family:var(--f-mono); color:var(--ink);
-  background:var(--panel); border:1px solid var(--edge); border-radius:6px;
-  padding:3px 7px;}
-.vconfirm input:disabled{opacity:.55;}
 /* 표기 고르기 — 옆의 차수 입력칸과 같은 치수로 맞춘다 */
-.vconfirm select{font:inherit; font-family:var(--f-mono); color:var(--ink);
-  background:var(--panel); border:1px solid var(--edge); border-radius:6px;
-  padding:3px 6px;}
-.vconfirm .vc-err{color:var(--bad); font-size:12.5px;}
-.vconfirm .vc-aux{color:var(--ink3); font-size:12.5px;}
 /* 기간 기준일 — 늘 보이고, 이력에 없는 날짜도 직접 넣을 수 있다 */
 .pdate-cap{margin-left:2px; color:var(--ink3);}
 .pdate{font:12.5px var(--f-mono); color:var(--ink); padding:2px 6px;
@@ -906,8 +850,6 @@ svg.i{width:15px; height:15px; stroke:currentColor; fill:none; stroke-width:1.8;
   max-width:100%;}
 /* 진행 전 미리 일러두는 한 줄. 경고(vc-warn)와 색을 나눈다 — 늘 떠 있는 안내라
    경고색을 쓰면 정작 이상할 때의 경고가 묻힌다. */
-.vconfirm .vc-note{flex:1 1 100%; color:var(--ink3); font-size:12.5px; line-height:1.5;}
-.vconfirm .vc-note b{color:var(--ink2);}
 
 /* ── 폴더 내용 (파일탐색기) ───────────────────────────────────────────────── */
 .flist{
@@ -1202,7 +1144,6 @@ svg.i{width:15px; height:15px; stroke:currentColor; fill:none; stroke-width:1.8;
 .nbox:hover .nrst, .nbox.edited .nrst{opacity:1;}
 .nrst:hover{background:var(--accent); color:var(--on-accent);}
 
-.btn.tiny{height:24px; margin-top:6px; padding:0 9px; font-size:12.5px;}
 #nt-reset, #nt-back{width:100%; margin-top:10px; height:30px; font-size:13px;}
 
 /* dock 안에서 구역을 가르는 소제목 */
@@ -1214,11 +1155,6 @@ svg.i{width:15px; height:15px; stroke:currentColor; fill:none; stroke-width:1.8;
   width:5px; height:5px; border-radius:50%; background:var(--done);}
 #face-seg button[aria-pressed="true"].done::before{background:var(--on-accent);}
 
-.facebox{display:flex; flex-direction:column; gap:0; min-height:0; overflow:auto;}
-.facebox > h3{margin:0 0 8px; font:600 12px/1 var(--f-mono); letter-spacing:.13em;
-  text-transform:uppercase; color:var(--ink3); display:flex;
-  justify-content:space-between; align-items:center;}
-.facebox > h3 + *{margin-bottom:12px;}
 
 /* 파생 자리(10·11)는 조작할 수 없다 — 한 줄로 알리기만 한다. */
 .mirrornote{display:flex; align-items:center; gap:7px;
@@ -1493,16 +1429,6 @@ body.tab-extra .keyhint .kh-tab, body.tab-extra .keyhint .kh-slots{display:none;
 #fin-err:empty{display:none;}
 .err{color:var(--bad); font-size:13.5px; margin:0; min-height:0;}
 /* Fastest Lap 의 저장 검토(fast.js)는 아직 예전 목록을 그린다 — 그 규칙을 남겨 둔다 */
-.finsec{display:flex; align-items:baseline; gap:10px; flex-wrap:wrap; padding:9px 11px; border:1px solid var(--edge); border-radius:9px;}
-.finsec code{font-family:var(--f-mono); font-size:13px; word-break:break-all;}
-.finlist{list-style:none; margin:0; padding:0; border:1px solid var(--edge); border-radius:9px;}
-.finlist li{display:flex; align-items:baseline; gap:10px; padding:7px 11px; border-top:1px solid var(--edge); font-size:13.5px;}
-.finlist li:first-child{border-top:0;}
-.finlist li code{font-family:var(--f-mono); word-break:break-all;}
-.finlist .k{flex:0 0 3.6em; color:var(--ink3); font:600 12.5px/1.6 var(--f-ui);}
-.finlist li.sub{padding-left:26px; opacity:.72;}
-.finlist li.miss{color:var(--warn); background:var(--warn-soft);}
-.finlist li .aux{margin-left:auto; color:var(--ink3); white-space:nowrap;}
 
 /* ── 알림 배너 ─────────────────────────────────────────────────────────────
    헤더 바로 아래. 업데이트와 가중치 누락을 알린다. 모달로 막지 않는 이유:
@@ -1581,7 +1507,6 @@ body.tab-extra .keyhint .kh-tab, body.tab-extra .keyhint .kh-slots{display:none;
 
   /* 사이드바 — 번호 원(22px)에 맞는 칸을 준다. 16px 이면 원이 글자를 덮었다. */
   .rail{ padding:13px 9px; }
-  .rail > .eyebrow{ padding:0 9px; margin-bottom:8px; }
   .nav{ padding:8px 10px; gap:1px 8px; grid-template-columns:22px 1fr; }
   .nav .n{ width:22px; height:22px; font-size:11.5px; }
   .nav .nm{ font-size:13px; }
@@ -1606,8 +1531,6 @@ body.tab-extra .keyhint .kh-tab, body.tab-extra .keyhint .kh-slots{display:none;
 
   /* 툴바 */
   .rootbar .rootsel{ font-size:12.5px; }
-  .toolbar .sort{ font-size:13px; }
-  .toolbar{ margin-bottom:10px; }
 
   /* 환자 상세 */
   .content{ padding:12px 14px; }
@@ -1617,12 +1540,8 @@ body.tab-extra .keyhint .kh-tab, body.tab-extra .keyhint .kh-slots{display:none;
   .detail .who{ font-size:17px; }
   .detail .no{ font-size:12.5px; }
   .plan{ font-size:13px; }
-  .plan .vbig{ font-size:13px; }
-  .tl-node b, .tl-date{ font-size:13px; }
-  .tl-ago{ font-size:12px; }
   .frow{ font-size:12.5px; }
   .frow .fs{ font-size:12px; }
-  .vconfirm .vc-err, .vconfirm .vc-aux{ font-size:12px; }
   .dropzone{ height:104px; }
   .dz-main{ font-size:13px; }
 
@@ -1733,7 +1652,6 @@ body.tab-extra .keyhint .kh-tab, body.tab-extra .keyhint .kh-slots{display:none;
 /* ── 정합 진행 — 슬롯별 병렬이라 "몇 번째"가 없다. 자리마다 어디까지 왔는지. */
 
 /* ── 저장 검토: 이름이 겹칠 때의 선택 ────────────────────────────────────── */
-.finlist .aux.warn{color:var(--warn); font-weight:600;}
 .finseg{margin-left:8px; flex:none;}
 .finseg button{padding:2px 8px; font-size:12px;}
 
