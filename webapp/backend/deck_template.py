@@ -20,10 +20,11 @@
 
 from __future__ import annotations
 
+import copy
 import json
 import re
 import shutil
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Literal
 
@@ -183,6 +184,7 @@ class DeckTemplate:
         self.palette = spec.palette
         self.slot_of = {t: slot_by_class[c] for t, c in IO_TAGS.items()}
         self._open: dict[str, Presentation] = {}
+        self.scale: tuple[float, float, float] | None = None
         spec = self._without_missing_base(spec)
         self.base, self.slides = spec.base, spec.slides
         always = [s for s in self.slides if s.use != "optional"]
@@ -359,6 +361,31 @@ class DeckTemplate:
         art = next((s.art for s in self.slides if self.numbers[id(s)] == no and s.art), None)
         return art["bg"] if art else "000000"
 
+    def fit_to(self, slide_cm: tuple[float, float]) -> "DeckTemplate":
+        """슬라이드 크기가 다른 PPT 에 쓸 사본. 비율을 지켜 줄이고 가운데에 놓는다."""
+        (w, h), (W0, H0) = self.slide_cm, slide_cm
+        if not self.made or (abs(w - W0) < .02 and abs(h - H0) < .02):
+            return self
+        k = min(W0 / w, H0 / h)
+        dx, dy = (W0 - w * k) / 2, (H0 - h * k) / 2
+
+        def win(b):
+            return WindowCm(b.x * k + dx, b.y * k + dy, b.w * k, b.h * k)
+
+        def art(e):
+            out = {**e, "x": e["x"] * k + dx, "y": e["y"] * k + dy, "w": e["w"] * k, "h": e["h"] * k}
+            return {**out, "pt": e["pt"] * k} if "pt" in e else {**out, "pt": 18 * k} if e["t"] in ("text", "table") else out
+        t = copy.copy(self)
+        t.scale, t.slide_cm = (k, dx, dy), tuple(slide_cm)
+        t.anchors = {c: replace(a, window=win(a.window)) for c, a in self.anchors.items()}
+        t.slot_windows = {s: win(b) for s, b in self.slot_windows.items()}
+        t.note_boxes = {n: {**b, **{f: getattr(win(WindowCm(b["x"], b["y"], b["w"], b["h"])), f) for f in "xywh"}}
+                        for n, b in self.note_boxes.items()}
+        t.slides = [s.model_copy(update={"art": s.art and {**s.art, "els": [art(e) for e in s.art["els"]],
+                                                           "top": [art(e) for e in s.art.get("top", [])]}}) for s in self.slides]
+        t.numbers = {id(n): self.numbers[id(o)] for n, o in zip(t.slides, self.slides)}
+        return t
+
     def cells_on(self, nos) -> dict[str, Anchor]:
         return {k: a for k, a in self.anchors.items() if a.slide in nos}
 
@@ -437,6 +464,8 @@ class DeckTemplate:
             slide = W.clone_slide(prs, self._source(s), index + len(out),
                                   background=s.file is None)
             self._name_cells(s, slide)
+            if self.scale:
+                W.scale_slide(slide, *self.scale)
             if s is self.main:
                 # 자리표는 양식 좌표다. 덱의 슬라이드 크기가 다르면 모서리 기준으로 앉힌다.
                 have = {sh.name for sh in slide.shapes}

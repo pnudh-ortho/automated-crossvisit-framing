@@ -10,7 +10,7 @@ import io
 import re
 from collections import Counter
 
-from PIL import Image, ImageOps
+from PIL import Image, ImageOps, ImageStat
 from pptx import Presentation
 from pptx.oxml.ns import qn
 
@@ -48,9 +48,18 @@ def tokenize(text: str) -> tuple[str, dict]:
     return text, found
 
 
-def risky(text: str) -> bool:
-    """환자를 가리킬 수 있는 글인가. 틀려도 되는 쪽(지움)이 기본이다."""
+# 이름일 수 있는 세 글자를 가리는 데 쓴다. 틀리면 '남길 글'에서 꺼진 채 보일 뿐이다.
+_SURNAMES = "김이박최정강조윤장임한오서신권황안송류유전홍고문양손배백허남심노하곽성차주우구민나진지엄채원천방공현함변염여추도소석선설마길연위표명기반왕금옥육인맹제모탁국"
+
+
+def risky(text: str, hints: set[str] = frozenset()) -> bool:
+    """환자를 가리킬 수 있는 글인가. 틀려도 되는 쪽(지움)이 기본이다.
+
+    hints 는 파일 이름에서 온 낱말이다 — 환자 이름과 번호는 대개 파일 이름에도 있다.
+    """
     t = re.sub(r"\{\w+\}", "", text)
+    if any(h in t for h in hints) or re.fullmatch(rf"[{_SURNAMES}][가-힣]{{2}}", t.strip()):
+        return True
     return bool(re.search(r"\d{3,}", t)) or len(t.strip()) > 20 or bool(
         re.search(r"(?:이름|성명|환자|Name|Pt\.?)\s*[:：]\s*\S", t))
 
@@ -108,8 +117,7 @@ def _image(sh):
 
 
 def _is_gray(im: Image.Image) -> bool:
-    s = im.resize((48, 48)).convert("HSV").getchannel("S")
-    return sum(s.getdata()) / (48 * 48) < 18
+    return ImageStat.Stat(im.resize((48, 48)).convert("HSV").getchannel("S")).mean[0] < 18
 
 
 def xray_kind(path) -> str | None:
@@ -166,7 +174,58 @@ def _font(tf) -> dict:
     return out
 
 
-def read(data: bytes, classifier) -> dict:
+_OURS = {"SLOT_FRONT": "io.front", "SLOT_LEFT": "io.right", "SLOT_RIGHT": "io.left", "SLOT_UPPER": "io.upper", "SLOT_LOWER": "io.lower"}
+
+
+def _own_tag(name: str) -> str | None:
+    """앱이 만든 PPT 의 사진은 이름이 곧 태그다 (ppt_writer.photo_shape_name)."""
+    if not name.startswith("PHOTO_"):
+        return None
+    key = name[6:]
+    first = key.startswith("FIRST_")
+    if first:
+        return "first." + key[6:]
+    m = re.match(r"(?:IO_)?(SLOT_(?:FRONT|LEFT|RIGHT|UPPER|LOWER))", key)
+    return _OURS[m.group(1)] if m else f"x.{key[2:]}" if key.startswith("X_") else "face" if key.startswith("FACE_") else None
+
+
+def _who(text: str, hints: set[str]) -> str:
+    """파일 이름에도 있는 환자 이름 · 번호는 그 자리에 다음 환자의 것이 들어갈 칸이다."""
+    for h in sorted(hints, key=len, reverse=True):
+        if re.fullmatch(r"[가-힣]{2,5}", h):
+            text = text.replace(h, "{name}", 1)
+        elif re.fullmatch(r"\d{4,}[A-Z]?", h):
+            text = re.sub(rf"(?<!\d){h}(?!\d)", "{ortho_id}", text, count=1)
+    return text
+
+
+def find_date(text: str, pattern: str = "") -> str | None:
+    """글 속의 날짜 → "yy.mm.dd". 월과 일의 순서가 헷갈리는 표기는 템플릿의 것을 따른다."""
+    for rx, fmt in _DATES:
+        m = re.search(rx, text)
+        if m:
+            n = [int(x) for x in re.findall(r"\d+", m.group(0))]
+            if fmt == "mm/dd/yyyy":
+                y, a, b = n[2], *((n[1], n[0]) if pattern.startswith("dd") else (n[0], n[1]))
+            else:
+                y, a, b = n
+            if 1 <= a <= 12 and 1 <= b <= 31:
+                return f"{y % 100:02d}.{a:02d}.{b:02d}"
+    return None
+
+
+def find_visit(text: str) -> str | int | None:
+    """글 속의 차수. 숫자면 int, 글자면 str. '초진'만 적혀 있으면 1."""
+    plain = re.sub("|".join(rx for rx, _f in _DATES), " ", text)
+    for rx, kind in _VISITS:
+        m = re.search(rx, plain)
+        if m:
+            v = re.search(r"\d+|[A-Z]{1,2}$", m.group(0)).group(0)
+            return int(v) if kind == "num" else v
+    return 1 if "초진" in plain else None
+
+
+def read(data: bytes, classifier, filename: str = "") -> dict:
     """올린 PPT → {ratio, size, slides: [{name, section, use, bg, els, texts}], label, skipped}"""
     prs = Presentation(io.BytesIO(data))
     W, H = emu_to_cm(prs.slide_width), emu_to_cm(prs.slide_height)
@@ -177,6 +236,7 @@ def read(data: bytes, classifier) -> dict:
     seen = Counter()
     for s in slides:
         seen.update({_image(sh)[0] for sh, *_ in _walk(s.shapes) if sh.shape_type == _PIC or hasattr(sh, "image")})
+    hints = {w for w in re.split(r"[^0-9A-Za-z가-힣]+", filename.rsplit(".", 1)[0]) if len(w) > 1}
     skipped = Counter()
     label: dict[str, str] = {}
     out = []
@@ -185,6 +245,8 @@ def read(data: bytes, classifier) -> dict:
         for n, (sh, x, y, w, h) in enumerate(_walk(s.shapes)):
             box = {"id": f"u{no}.{n}", **{a: round(v * k, 3) for a, v in zip("xywh", (x, y, w, h))}}
             kind = sh.shape_type
+            if sh.name.startswith("BACKDROP_"):      # 앱이 사진 뒤에 까는 검은 판
+                continue
             if kind == _PIC or (sh.is_placeholder and hasattr(sh, "image")):
                 sha, im = _image(sh)
                 if im is None:
@@ -192,7 +254,7 @@ def read(data: bytes, classifier) -> dict:
                 elif seen[sha] > 1:
                     skipped["로고 · 장식 그림"] += 1
                 else:
-                    tag = _photo_label(sh, im, classifier)
+                    tag = _own_tag(sh.name) or _photo_label(sh, im, classifier)
                     el = {**box, "t": "photo", "tag": tag, **({"fit": "whole"} if tag.startswith("x.") else {})}
                     els.append(el)
                     if tag == "face":
@@ -214,12 +276,13 @@ def read(data: bytes, classifier) -> dict:
                     els.append({**box, "id": box["id"] + "b", "t": "rect", "fill": fill})
                 if raw:
                     text, got = tokenize(raw)
+                    text = _who(text, hints)
                     for a, b in got.items():
                         label.setdefault(a, b)
                     f = _font(sh.text_frame)
                     els.append({**box, "t": "text", "text": text[:4000], "color": "ink", "pt": 18, **f,
                                 **({"pt": max(1, round(f["pt"] * k, 1))} if "pt" in f else {})})
-                    texts.append({"id": box["id"], "text": text[:300], "keep": not risky(text)})
+                    texts.append({"id": box["id"], "text": text[:300], "keep": not risky(text, hints)})
             elif kind is not None:
                 skipped["차트 · 동영상"] += 1
         faces.sort(key=lambda e: (round(e["y"]), e["x"]))
@@ -234,7 +297,9 @@ def read(data: bytes, classifier) -> dict:
         io_n = sum(e["t"] == "photo" and e["tag"].startswith("io.") for e in els)
         x_n = sum(e["t"] == "photo" and e["tag"].startswith("x.") for e in els)
         dated = any("{date}" in e.get("text", "") for e in els)
-        section = ("visit" if io_n >= 3 and dated else "io" if io_n else "face" if faces
+        named = any("{name}" in e.get("text", "") for e in els)
+        section = ("info" if named and io_n < 3 else "visit" if io_n >= 3 and dated else "io" if io_n
+                   else "face" if faces
                    else "xray" if x_n else "info")
         out.append({"no": no, "section": section, "use": "visit" if section == "visit" else "first",
                     "bg": _background(s), "els": els, "texts": texts, "photos": io_n + x_n + len(faces)})

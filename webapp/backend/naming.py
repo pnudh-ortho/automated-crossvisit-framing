@@ -59,6 +59,9 @@ def validate_identifiers(
     hospital_digits: int = 9,
     ortho_digits: int = 5,
     name_regex: str | None = None,
+    ortho_rx: str | None = None,
+    hospital_rx: str | None = None,
+    ortho_label: str = "교정과 환자번호",
     require_name: bool = True,
     require_hospital: bool = True,
 ) -> Identifiers:
@@ -77,10 +80,13 @@ def validate_identifiers(
             "공백·마침표·하이픈만 함께 쓸 수 있습니다 (숫자·밑줄 불가)")
     # 번호는 "숫자 N자리 + 선택적 대문자 한 글자" — 20000A 같은 관행을 허용한다.
     if (hospital_id or require_hospital) and not re.fullmatch(
-            rf"\d{{{hospital_digits}}}[A-Z]?", hospital_id):
+            hospital_rx or rf"\d{{{hospital_digits}}}[A-Z]?", hospital_id):
         raise NamingError(f"병원 환자번호는 {hospital_digits}자리 숫자"
                           f"(끝에 영문 대문자 하나 허용)여야 합니다: '{hospital_id}'")
-    if not re.fullmatch(rf"\d{{{ortho_digits}}}[A-Z]?", ortho_id):
+    if ortho_rx:
+        if not re.fullmatch(ortho_rx, ortho_id):
+            raise NamingError(f"{ortho_label} 형식이 아닙니다: '{ortho_id}'")
+    elif not re.fullmatch(rf"\d{{{ortho_digits}}}[A-Z]?", ortho_id):
         raise NamingError(f"교정과 환자번호는 {ortho_digits}자리 숫자"
                           f"(끝에 영문 대문자 하나 허용)여야 합니다: '{ortho_id}'")
     return Identifiers(name, hospital_id, ortho_id)
@@ -133,11 +139,12 @@ def format_pattern(pattern: str, **fields) -> str:
 
 # 필드별 정규식 (파싱 시 사용). config 자릿수에 맞춰 build.
 def default_field_regex(hospital_digits: int = 9, ortho_digits: int = 5,
-                        name_regex: str | None = None) -> dict[str, str]:
+                        name_regex: str | None = None, ortho_rx: str | None = None,
+                        hospital_rx: str | None = None) -> dict[str, str]:
     return {
         "name": _bare(name_regex) if name_regex else NAME_DEFAULT,
-        "hospital_id": rf"\d{{{hospital_digits}}}[A-Z]?",
-        "ortho_id": rf"\d{{{ortho_digits}}}[A-Z]?",
+        "hospital_id": hospital_rx or rf"\d{{{hospital_digits}}}[A-Z]?",
+        "ortho_id": ortho_rx or rf"\d{{{ortho_digits}}}[A-Z]?",
         "visit": r"[A-Z]+",
         "index": r"\d+",
         "n": r"\d+",
@@ -194,10 +201,13 @@ def parse_pattern(
     hospital_digits: int = 9,
     ortho_digits: int = 5,
     name_regex: str | None = None,
+    ortho_rx: str | None = None,
+    hospital_rx: str | None = None,
+    ortho_label: str = "교정과 환자번호",
     label: str = "이름",
 ) -> Identifiers:
     """폴더명/PPT 파일명 → 식별자. 자릿수 불일치 시 즉시 오류."""
-    field_regex = default_field_regex(hospital_digits, ortho_digits, name_regex)
+    field_regex = default_field_regex(hospital_digits, ortho_digits, name_regex, ortho_rx, hospital_rx)
     rx = compile_pattern(pattern, field_regex)
     m = rx.match(nfc(text))          # 맥에서 온 이름은 분해형일 수 있다
     if not m:
@@ -208,7 +218,7 @@ def parse_pattern(
     return validate_identifiers(
         g.get("name"), g.get("hospital_id"), g.get("ortho_id"),
         hospital_digits=hospital_digits, ortho_digits=ortho_digits,
-        name_regex=name_regex,
+        name_regex=name_regex, ortho_rx=ortho_rx, hospital_rx=hospital_rx, ortho_label=ortho_label,
         # 패턴에 없는 필드는 빈 값으로 통과한다 — 교정번호만 절대 필수
         require_name="{name}" in pattern,
         require_hospital="{hospital_id}" in pattern,
@@ -222,11 +232,14 @@ def parse_ppt_filename(
     hospital_digits: int = 9,
     ortho_digits: int = 5,
     name_regex: str | None = None,
+    ortho_rx: str | None = None,
+    hospital_rx: str | None = None,
+    ortho_label: str = "교정과 환자번호",
 ) -> Identifiers:
     """재진: PPT 파일명 → 식별자."""
     return parse_pattern(filename, pattern, hospital_digits=hospital_digits,
-                         ortho_digits=ortho_digits, name_regex=name_regex,
-                         label="PPT 파일명")
+                         ortho_digits=ortho_digits, name_regex=name_regex, ortho_rx=ortho_rx,
+                         hospital_rx=hospital_rx, ortho_label=ortho_label, label="PPT 파일명")
 
 
 # ── 차수 알파벳 ──────────────────────────────────────────────────────────────

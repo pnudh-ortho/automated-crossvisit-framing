@@ -526,7 +526,7 @@ async function syncOverlayBar(){
   const want = (list.includes(OV.visit) && OV.slot === ED.slot) ? OV.visit
              : list[list.length - 1];
   sel.innerHTML = list.map(v =>
-    `<option value="${v}"${v === want ? " selected" : ""}>${v === REF_LABEL ? "기준 사진" : `${v} 차수`}</option>`).join("");
+    `<option value="${v}"${v === want ? " selected" : ""}>${v === REF_LABEL ? "기준 사진" : `${vn(v)} 차수`}</option>`).join("");
   if(OV.slot !== ED.slot || OV.visit !== want || !OV.img){
     OV.slot = ED.slot; OV.visit = want; OV.img = null;
     // 대보기(Tab)도 이 그림을 쓴다 — 자리를 옮겨도 대보기가 꺼지지 않게 함께 받는다
@@ -1622,6 +1622,7 @@ for(const b of document.querySelectorAll("#setnav button"))
 function openSettings(){
   syncThemeSeg();
   fastSyncPrefs();     // Fastest Lap 항목 — 창을 열 때마다 서버 값으로 맞춘다
+  drawIdRule();
   closePicker(el("set-picker"));
   el("dlg-set").showModal();
   syncPrefs();
@@ -1951,6 +1952,11 @@ function drawList(){
    쌓이지 않게, 그리고 "시작" 버튼을 따로 누를 일이 없게. */
 /* 차수 이력 한 줄: 첫 차수와 마지막 차수만, 각자의 날짜와 함께.
    그 사이는 …으로 접는다 — 목록에서 알아야 할 건 "언제 시작해서 언제까지"다. */
+/* 차수를 병원이 적는 대로 보여 준다. 앱 안에서는 언제나 글자(A, B …)다 */
+const numStyle = p => !!(p && p.style && p.style.visit === "num");
+const visitNo = L => { const z = L.length - L.replace(/^Z+/, "").length, r = L.slice(z); return 26 * z + [...r].reduce((n, c) => n * 26 + c.charCodeAt(0) - 64, 0); };
+const visitLetter = n => "Z".repeat(Math.floor((n - 1) / 26)) + String.fromCharCode(65 + (n - 1) % 26);
+const vn = (L, p = SESSION || picked) => numStyle(p) && /^[A-Z]+$/.test(L || "") ? String(visitNo(L)) : L;
 function visitLine(p){
   // 아직 덱을 열지 않은 줄은 **아무 말도 하지 않는다** — "기록 없음" 은 확인된
   // 사실이고 아직 안 본 것과 섞이면 안 된다. 읽히면 그 자리에 이력이 생긴다.
@@ -1959,7 +1965,7 @@ function visitLine(p){
   const warn = (v.length && !p.ppt) ? ` <span class="wn">· PPT 없음</span>` : "";
   const d = L => (dt[L] || "—").replace(/^20/, "");
   if(!v.length) return `<span class="none">기록 없음 · 초진</span>` + warn;
-  const one = L => `<b>${L}</b> ${d(L)}`;
+  const one = L => `<b>${vn(L, p)}</b> ${d(L)}`;
   if(v.length === 1) return one(v[0]) + " · 1회" + warn;
   return `${one(v[0])}<span class="ar">→</span>${one(v[v.length - 1])} · ${v.length}회` + warn;
 }
@@ -1967,7 +1973,7 @@ function visitLine(p){
 function nextChip(p){
   if(p.pending || !p.next_visit) return "";
   const first = !(p.visits || []).length;
-  return `<span class="nx${first ? " first" : ""}">${p.next_visit}<small>${first ? "초진" : "다음"}</small></span>`;
+  return `<span class="nx${first ? " first" : ""}">${vn(p.next_visit, p)}<small>${first ? "초진" : "다음"}</small></span>`;
 }
 function rowHtml(p){
   const nm = p.name ? `${esc(p.name)}<span>${esc(p.ortho_id || "")}</span>` : esc(p.folder);
@@ -1986,19 +1992,19 @@ function drawDetail(){
   }
   const V = p.next_visit;
   const n = RULES.slots || 5;
-  const first = shotName(p.ortho_id, V, 1), last = shotName(p.ortho_id, V, n);
+  const first = shotName(p.ortho_id, vn(V, p), 1), last = shotName(p.ortho_id, vn(V, p), n);
   const lost = (p.visits.length || (p.ppt_diag || []).length) && !p.ppt;
   const prev = p.visits.length ? p.visits[p.visits.length - 1] : "";
   const ex = p.label_excluded || [];
   const warn = ex.length ? `십자뷰 없는 라벨 슬라이드 ${ex.length}장(${ex.map(x => x.slide_no).join(", ")})은 차수에서 뺐습니다`
              : p.label_fallback ? "십자뷰를 인식하지 못해 라벨 글자만으로 차수를 세었습니다 — 차수와 위치를 확인해 주세요" : "";
-  const planL1 = FAST ? `${V} · 사진만 저장 · PPT는 만들지도 고치지도 않습니다`
+  const planL1 = FAST ? `${vn(V, p)} · 사진만 저장 · PPT는 만들지도 고치지도 않습니다`
     : p.ppt ? "재진 · 기존 PPT에 슬라이드 1장 추가"
     : p.visits.length ? "PPT를 새로 만들어 기록 · 정합 기준 없음"
     : "초진 · PPT를 새로 만듭니다";
   const planL2 = FAST ? `사진 <code>${esc(first)}</code> … <code>${esc(last)}</code> · 기준 사진을 넣으면 그 사진에 정합합니다`
-    : p.ppt ? `<code>${esc(p.ppt)}</code>${p.suggest_after ? ` · ${p.suggest_after}번 슬라이드 뒤` : ""}${prev ? ` · 기준 직전 차수 ${prev}` : ""} · 사진 <code>${esc(first)}</code> … <code>${esc(last)}</code>`
-    : p.visits.length ? `사진 폴더 ${p.visits.join(" · ")}는 있지만 PPT가 없어 ${V}부터 새 덱에 기록합니다 · 사진 <code>${esc(first)}</code> … <code>${esc(last)}</code>`
+    : p.ppt ? `<code>${esc(p.ppt)}</code>${p.suggest_after ? ` · ${p.suggest_after}번 슬라이드 뒤` : ""}${prev ? ` · 기준 직전 차수 ${vn(prev, p)}` : ""} · 사진 <code>${esc(first)}</code> … <code>${esc(last)}</code>`
+    : p.visits.length ? `사진 폴더 ${p.visits.map(x => vn(x, p)).join(" · ")}는 있지만 PPT가 없어 ${vn(V, p)}부터 새 덱에 기록합니다 · 사진 <code>${esc(first)}</code> … <code>${esc(last)}</code>`
     : `케이스 양식으로 새 PPT 생성 · 사진 <code>${esc(first)}</code> … <code>${esc(last)}</code>`;
 
   d.innerHTML =
@@ -2016,7 +2022,7 @@ function drawDetail(){
            ${FAST ? "" : `<span class="lbl">PPT 선택</span><span class="deck" id="deck-pick"><span class="deckname">${p.ppt ? esc(p.ppt) : "없음"}</span></span>`}
            ${warn ? `<span class="wn">${ICON.warn}${warn}</span>` : ""}
          </div>
-         ${p.visits.length ? `<div class="recb"><div class="track" id="track"></div>` : `<div class="recb"><p class="tl-none">${p.ppt ? "덱에서 차수를 읽지 못했습니다" : "기록 없음 · 초진"}</p>`}
+         ${p.visits.length ? `<div class="recb"><div class="track" id="track"></div>` : `<div class="recb"><p class="tl-none">${p.confirm ? `<button class="btn" type="button" id="btn-confirm">PPT 확인</button>` : p.ppt ? "덱에서 차수를 읽지 못했습니다" : "기록 없음 · 초진"}</p>`}
            <div class="pvs${p.ppt ? "" : " none"}" id="pv-slides">
              <div class="pv face" title="얼굴 슬라이드"${p.ppt ? " hidden" : ""}>${p.ppt ? "" : `<span class="pvph">얼굴 슬라이드<small>초진 저장 뒤 여기에 보입니다</small></span>`}</div>
              <div class="pv" title="십자뷰 슬라이드"${p.ppt ? " hidden" : ""}>${p.ppt ? `<div class="pvgrid"></div>` : `<span class="pvph">십자뷰 슬라이드<small>초진 저장 뒤 여기에 보입니다</small></span>`}</div>
@@ -2077,8 +2083,8 @@ function drawTrack(p, V){
   const box = el("track"); if(!box) return;
   const dt = p.visit_dates || {}, sl = {};
   for(const v of (p.visit_slides || [])) (sl[v.visit] = sl[v.visit] || []).push(v.slide_no);
-  const items = p.visits.map(L => ({L, d: (dt[L] || "—").replace(/^20/, ""), s: sl[L], cur: false}));
-  items.push({L: V, d: "오늘", cur: true});
+  const items = p.visits.map(L => ({L: vn(L, p), d: (dt[L] || "—").replace(/^20/, ""), s: sl[L], at: dt[L], cur: false}));
+  items.push({L: vn(V, p), d: "오늘", cur: true});
   // clientWidth 는 좌우 padding(32+32)을 포함한다 — 칸 수는 안쪽 폭으로 센다.
   // 반원(28px)은 마지막 점 밖으로 나가지만 그 padding 안에 든다.
   const w = Math.max(160, (box.clientWidth || box.parentElement.clientWidth || 600) - 64);
@@ -2098,7 +2104,7 @@ function drawTrack(p, V){
         (r % 2 === 0 ? (first ? " lend" : "") + (last ? " rend" : "") : (first ? " rend" : "") + (last ? " lend" : "")) +
         (last && r < rows - 1 ? " turn" : "") + (first && r > 0 ? " tstart" : "");
       dot.innerHTML = `<b>${esc(it.L)}</b><i></i><small>${esc(it.d)}</small>`;
-      if(it.s) dot.title = `${it.L} · ${dt[it.L] || ""} · 슬라이드 ${it.s.join(", ")}`;
+      if(it.s) dot.title = `${it.L} · ${it.at || ""} · 슬라이드 ${it.s.join(", ")}`;
       row.appendChild(dot);
     });
     box.appendChild(row);
@@ -2127,6 +2133,10 @@ function drawDeckPick(d){
   if(sel) sel.onchange = () => { if(sel.value) pickPpt(picked.folder, sel.value); };
 }
 
+el("detail").addEventListener("click", async e => {
+  if(e.target.id !== "btn-confirm" || !picked) return;
+  const f = picked.folder; if(await confirmDeck(f)) reread(f);
+});
 async function openPatientDir(folder){
   try{ await api("/api/open-dir", {method:"POST", headers:{"Content-Type":"application/json"},
         body: JSON.stringify({folder, sub: ""})}); }
@@ -2138,7 +2148,7 @@ async function openPatientDir(folder){
    서버가 확정 때 한 번 더 검증한다. */
 function visitConfirm(p, V){
   return `<span class="ed">
-    <label>이번 차수 <input id="v-letter" class="in" maxlength="2" value="${V}" autocomplete="off"></label>
+    <label>이번 차수 <input id="v-letter" class="in" maxlength="3" value="${vn(V, p)}" autocomplete="off"></label>
     ${!FAST && p.ppt && p.suggest_after ? `<label>새 슬라이드는
       <input id="v-pos" class="in" type="number" min="0" max="${p.ppt_slides || 999}"
              value="${p.suggest_after}">번 뒤</label>
@@ -2152,10 +2162,11 @@ function visitConfirm(p, V){
 function bindVisitConfirm(p){
   const L = el("v-letter"); if(!L) return;
   const check = () => {
-    const v = L.value.trim().toUpperCase();
-    L.value = v;
-    const msg = !/^[A-Z]{1,2}$/.test(v) ? "차수는 영문 대문자 1~2글자입니다"
-              : (p.visits || []).includes(v) ? `${v} 는 이미 있는 차수입니다` : "";
+    const t = L.value.trim().toUpperCase(), num = numStyle(p);
+    L.value = t;
+    const v = num ? (/^[1-9]\d*$/.test(t) ? visitLetter(+t) : "") : t;
+    const msg = !/^[A-Z]{1,2}$/.test(v) ? (num ? "차수는 숫자입니다" : "차수는 영문 대문자 1~2글자입니다")
+              : (p.visits || []).includes(v) ? `${t} 는 이미 있는 차수입니다` : "";
     el("vc-err").textContent = msg;
     L.classList.toggle("err", !!msg);
   };
@@ -2174,7 +2185,7 @@ function bindVisitConfirm(p){
 
    첫 차수(A)에는 안 뜬다. 그건 낱말이 아니라 "초진"이라는 한 가지뿐이다. */
 function visitWordPick(p, V){
-  if(V === "A") return "";
+  if(V === "A" || (p.style && p.style.made)) return "";     // 직접 만든 템플릿은 적는 글을 템플릿이 정한다
   const deck = p.visit_word || "";
   const opts = (RULES.visit_words || ["재진", "F/U", "디본딩"]).slice();
   // 덱이 쓰던 낱말이 목록에 없으면(대소문자가 다르다든지) 그걸 그대로 넣어 준다 —
@@ -2189,8 +2200,8 @@ function visitWordPick(p, V){
 function visitOverride(){
   const out = {};
   const L = el("v-letter"), P = el("v-pos");
-  if(L && /^[A-Z]{1,2}$/.test(L.value.trim().toUpperCase()))
-    out.visit = L.value.trim().toUpperCase();
+  const t = L ? L.value.trim().toUpperCase() : "", v = numStyle(picked) && /^[1-9]\d*$/.test(t) ? visitLetter(+t) : t;
+  if(/^[A-Z]{1,2}$/.test(v)) out.visit = v;
   if(P && P.value !== "" && +P.value >= 0) out.insert_after = +P.value;
   const W = el("v-word");
   if(W && W.value) out.visit_word = W.value;
@@ -2466,8 +2477,18 @@ async function openSessionFor(mine){
     if(err && err.textContent) throw new Error(err.textContent);
     body = {folder: mine.who, fast: FAST, ...visitOverride()};
   }
-  const r = await api(solo ? "/api/fl/session" : "/api/session", {method:"POST",
+  const send = () => api(solo ? "/api/fl/session" : "/api/session", {method:"POST",
     headers:{"Content-Type":"application/json"}, body: JSON.stringify(body)});
+  let r;
+  try{ r = await send(); }
+  catch(e){                            // 손으로 만든 PPT — 처음 한 번만 확인받고 다시 연다
+    if(e.data?.error !== "deck_confirm") throw e;
+    if(!await confirmDeck(mine.who)) throw new Error("PPT 확인이 필요합니다");
+    // 확인하기 전에 화면이 잡아 둔 차수 · 자리는 틀린 값이다 — 서버가 새로 센다
+    body = {folder: mine.who, fast: FAST};
+    r = await send();
+    setTimeout(() => reread(mine.who), 0);
+  }
   // 그 사이 이 작업을 떠났으면 열지 않고 서버에서도 버린다
   if(PENDING !== mine || sessionWho() !== mine.who){
     closeServerSession(r.session_id);
@@ -2475,6 +2496,52 @@ async function openSessionFor(mine){
   }
   startSession(r);
   return r;
+}
+
+/* 손으로 만든 PPT 를 처음 열 때 — AI 가 알아본 것을 그림으로 보여 주고 확인받는다 */
+const IO_OPT = [["io.right", "우측"], ["io.front", "정면"], ["io.left", "좌측"], ["io.upper", "상악"], ["io.lower", "하악"]];
+function reread(folder){
+  const p = PATIENTS.find(x => x.folder === folder); if(p) p.pending = true;
+  return openPatient(folder);
+}
+async function confirmDeck(folder){
+  const g = await api(`/api/deck/guess?folder=${encodeURIComponent(folder)}`);
+  const d = document.createElement("dialog"); d.className = "modal deckdlg";
+  let all = !g.slides.some(s => s.visit);
+  const n = () => g.slides.filter(s => s.visit).length;
+  const next = () => Math.max(0, ...g.slides.map(s => +s.visit || 0)) + 1;
+  const draw = () => {
+    const top = (d.querySelector(".decks") || {}).scrollTop || 0, list = g.slides.filter(s => all || s.visit || s.was);
+    d.innerHTML = `<h3>${esc(g.ppt)}</h3><div class="decks">${list.map(s => `<section class="${s.visit ? "on" : ""}" data-no="${s.no}">
+      <div class="dk" style="aspect-ratio:${g.ratio}">${s.photos.map(p => `<figure style="left:${p.x * 100}%;top:${p.y * 100}%;width:${p.w * 100}%;height:${p.h * 100}%"><img src="${p.src}" alt=""><select data-p="${p.id}" class="${p.tag ? "" : "none"}" ${s.visit ? "" : "disabled"}><option value="">—</option>${IO_OPT.map(([v, t]) => `<option value="${v}"${p.tag === v ? " selected" : ""}>${t}</option>`).join("")}</select></figure>`).join("")}</div>
+      <div class="dr"><label><input type="checkbox" data-on ${s.visit ? "checked" : ""}> ${s.no}번 장</label><input type="number" min="1" data-n value="${s.visit || ""}" ${s.visit ? "" : "disabled"} aria-label="차수"><span>차</span><input data-d value="${esc(s.date || "")}" placeholder="24.09.26" ${s.visit ? "" : "disabled"} aria-label="날짜"></div></section>`).join("")}</div>
+      <p class="err"></p><menu><button class="btn" data-all>${all ? "내원 기록만" : `전체 ${g.slides.length}장`}</button><span style="flex:1"></span><button class="btn" data-x>취소</button><button class="btn primary" data-ok ${n() ? "" : "disabled"}>${n()}장 확인</button></menu>`;
+    d.querySelector(".decks").scrollTop = top;
+  };
+  draw(); document.body.append(d); d.showModal();
+  return new Promise(res => {
+    const of = e => g.slides.find(s => s.no === +e.target.closest("[data-no]").dataset.no);
+    d.onchange = e => {
+      const t = e.target, s = of(e);
+      if("on" in t.dataset){ s.was = true; s.visit = t.checked ? next() : null; draw(); }
+      else if(t.dataset.p){ for(const p of s.photos){ if(String(p.id) === t.dataset.p) p.tag = t.value; else if(t.value && p.tag === t.value) p.tag = ""; } draw(); }
+      else if("n" in t.dataset) s.visit = Math.max(1, +t.value || 1);
+      else if("d" in t.dataset) s.date = t.value.trim();
+    };
+    d.onclick = async e => {
+      const b = e.target.closest("button"); if(!b) return;
+      if("all" in b.dataset){ all = !all; draw(); }
+      if("x" in b.dataset) d.close();
+      if("ok" in b.dataset){
+        try{
+          await api("/api/deck/confirm", {method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify({folder,
+            visits: g.slides.filter(s => s.visit).map(s => ({no: s.no, sid: s.sid, visit: s.visit, date: s.date, photos: Object.fromEntries(s.photos.filter(p => p.tag).map(p => [p.id, p.tag]))}))})});
+          d.returnValue = "ok"; d.close("ok");
+        }catch(x){ d.querySelector(".err").textContent = x.message; }
+      }
+    };
+    d.onclose = () => { d.remove(); res(d.returnValue === "ok"); };
+  });
 }
 
 async function addFiles(files, pool){
@@ -2526,17 +2593,34 @@ function drawStaged(){
   // 버튼은 항상 자리를 지킨다 — 사진이 들어와도 아래 요소가 움직이지 않게
   const go = el("btn-go"); if(go) go.disabled = !STAGED.length;
   setStep("setup", STAGED.length ? "done" : "",
-          SESSION ? `${SESSION.ids.name} · ${SESSION.visit}` : "");
+          SESSION ? `${SESSION.ids.name} · ${vn(SESSION.visit)}` : "");
   setStep("pre", "", STAGED.length ? `${STAGED.length}장` : "");
 }
 
 /* 새 환자 — 모달. 취소하면 보던 목록이 그대로 남는다. */
 const dlg = () => el("dlg-new");
+/* 환자번호 규칙 — 병원이 설정에서 정한다. 저장 위치에 함께 있어 모든 컴퓨터에 적용된다 */
+const idRule = (k = "ortho") => (RULES.ids && RULES.ids[k]) || {name: "교정번호", min: RULES.ortho_digits || 5, max: RULES.ortho_digits || 5, free: false, sample: "22222"};
+function drawIdRule(){
+  const o = idRule(); el("idr-name").value = o.name; el("idr-min").value = o.min; el("idr-max").value = o.max; el("idr-free").checked = o.free;
+}
+async function saveIdRule(ortho){
+  try{
+    const r = await api("/api/id-rules", {method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify({ortho})});
+    await loadPatients(); drawIdRule(); patRender(); patCheck();
+    el("idr-msg").textContent = `환자 ${r.read}명 읽음` + (r.skipped ? ` · 못 읽음 ${r.skipped}` : ""); el("idr-msg").className = r.skipped ? "wn" : "";
+  }catch(e){ el("idr-msg").textContent = e.message; el("idr-msg").className = "wn"; }
+}
+el("idr-save").onclick = () => saveIdRule({name: el("idr-name").value.trim(), min: +el("idr-min").value, max: +el("idr-max").value, free: el("idr-free").checked});
+el("idr-reset").onclick = () => saveIdRule(null);
 function openNewDialog(){
-  el("new-rules").textContent =
-    `한글·영문 이름 · 교정과 ${RULES.ortho_digits}자리 — 병원번호는 받지 않습니다`;
-  el("f-ortho").maxLength = RULES.ortho_digits + 1;      // 20000A 꼬리 글자 허용
-  el("f-ortho").placeholder = `${RULES.ortho_digits}자리 숫자`;
+  const o = idRule(), len = o.min === o.max ? `${o.min}자리` : `${o.min}~${o.max}자리`;
+  el("new-rules").textContent = RULES.ids && RULES.ids.custom ? ""
+    : `한글·영문 이름 · 교정과 ${RULES.ortho_digits}자리 — 병원번호는 받지 않습니다`;
+  if(RULES.ids && RULES.ids.custom) el("f-ortho-t").textContent = o.name;
+  el("f-ortho").maxLength = o.max + 1;                   // 20000A 꼬리 글자 허용
+  el("f-ortho").inputMode = o.free ? "text" : "numeric";
+  el("f-ortho").placeholder = o.free ? len : `${len} 숫자`;
   for(const id of ["f-name","f-ortho"]) el(id).value = "";
   el("new-err").textContent = "";
   syncPreview();
@@ -2604,8 +2688,8 @@ function startSession(r){
   // 헤더의 환자 칩은 두지 않는다 — 환자·차수는 사이드바 1단계와 화면 머리글이 말한다
   clearWork();
   syncFinButtons();
-  setStep("setup", "", `${r.ids.name} · ${r.visit}`);
-  setStep("pre",  "", r.ppt_exists ? `이전 ${r.prev_visits.join(",")}` : "");
+  setStep("setup", "", `${r.ids.name} · ${vn(r.visit, r)}`);
+  setStep("pre",  "", r.ppt_exists ? `이전 ${r.prev_visits.map(x => vn(x, r)).join(",")}` : "");
   setStep("proc", "", "");
   setStep("fin",  "", "");
   renderVisitBadges();
@@ -2629,7 +2713,7 @@ function visitInfo(){
   // 이 뜬다 — 기준 사진을 제대로 주고 정합이 됐을 때도 그렇게 보인다.
   // 분류가 끝났으면 실제로 쓰인 기준. Fastest Lap 은 차수 대신 "기준"(REF_LABEL)이 온다.
   const used = REVIEW ? [...new Set(Object.values(REVIEW.slots || {})
-                 .filter(p => p && p.ref_visit).map(p => p.ref_visit))] : [];
+                 .filter(p => p && p.ref_visit).map(p => p.ref_visit.replace(/\(([A-Z]+)\)/, (_, L) => `(${vn(L)})`)))] : [];
   const byRef = used.includes(REF_LABEL);
   if(!v){
     return {text: "사진만 저장", basis: used.length ? "기준 사진에 정합" : "",
@@ -2647,12 +2731,12 @@ function visitInfo(){
     }else{
       // 아직 정합 전이면 예상 기준을 보여 준다.
       const pick = used.length ? used
-                 : [prev.length && `직전(${prev[prev.length-1]})`,
-                    prev.includes("A") && prev[prev.length-1] !== "A" && "초진(A)"].filter(Boolean);
+                 : [prev.length && `직전(${vn(prev[prev.length-1])})`,
+                    prev.includes("A") && prev[prev.length-1] !== "A" && `초진(${vn("A")})`].filter(Boolean);
       if(pick.length) basis = "기준 " + pick.join(", ");
     }
   }
-  return {text: first ? "초진" : `재진 ${v}`, basis, tone};
+  return {text: first ? "초진" : `재진 ${vn(v)}`, basis, tone};
 }
 
 function renderVisitBadges(){
@@ -3730,7 +3814,7 @@ function noteFieldRow(f){
         seen.add(o.date);
         const op = document.createElement("option");
         op.value = o.date;
-        op.textContent = o.visit ? `${o.date} · ${o.visit}` : o.date;
+        op.textContent = o.visit ? `${o.date} · ${vn(o.visit)}` : o.date;
         sel.appendChild(op);
       }
       if(cur && !seen.has(cur)){            // 목록에 없는 값도 잃지 않는다
@@ -4037,8 +4121,8 @@ const patExample = (pat) => pat
   .replace(/\{any\}/g, "…").replace(/\{all\}/g, "…").replace(/\{d\d+-\d+\}/g, "12")
   .replace(/\{c\d+-\d+\}/g, "ab")
   .replace("{name}", "홍길동")
-  .replace("{hospital_id}", "1".repeat(RULES.hospital_digits || 9))
-  .replace("{ortho_id}", "2".repeat(RULES.ortho_digits || 5));
+  .replace("{hospital_id}", idRule("hospital").sample || "111111111")
+  .replace("{ortho_id}", idRule().sample);
 
 async function patPost(list){
   el("pat-msg").textContent = "…";
@@ -4085,7 +4169,8 @@ function patRenderSaved(){
     box.appendChild(r);
   });
 }
-const PAT_FIELDS = {name: "이름", hospital_id: "병원번호", ortho_id: "교정번호"};
+const PAT_FIELDS = {name: "이름", hospital_id: "병원번호", get ortho_id(){ return idRule().name; }};
+const lenOf = r => r.min === r.max ? r.min : `${r.min}~${r.max}`;
 const patFields = () => PAT_FIELDS;
 
 function patTokens(pattern){
@@ -4120,8 +4205,7 @@ function patRender(){
     c.className = "patchip" + (t.t === "s" ? " sep" : "");
     const label = t.t === "f"
       ? (PAT_FIELDS[t.k] || t.k)
-        + (t.k === "hospital_id" ? `(${RULES.hospital_digits||9})`
-           : t.k === "ortho_id" ? `(${RULES.ortho_digits||5})` : "")
+        + (t.k === "name" ? "" : `(${lenOf(idRule(t.k === "ortho_id" ? "ortho" : "hospital"))})`)
       : t.t === "r" ? RECOG_LABEL(t.v)
       : t.v === " " ? "␣" : t.v;
     // 잡아서 원하는 자리에 놓는다 — 마우스 위치가 칩의 왼/오른쪽 절반이냐로
@@ -4959,7 +5043,7 @@ el("btn-commit").onclick = async () => {
     const m = el("fin-after-msg"); if(m) m.textContent = "방금 저장한 것을 보러 갑니다";
     el("fin-visit").hidden = false;
     el("fin-visit").dataset.tone = "done";
-    el("fin-visit").textContent = `차수 ${r.visit} 저장됨`;
+    el("fin-visit").textContent = `차수 ${vn(r.visit, picked)} 저장됨`;
     setStep("fin", "done", "완료");
     // 서버가 세션을 정리했다. 화면도 같이 비워야 유령 상태가 남지 않는다.
     const saved = picked && picked.folder;

@@ -29,6 +29,7 @@ from pydantic import BaseModel, ValidationError
 
 import deck_build as B
 import deck_import as I
+import deck_marks as D
 import deck_template as DT
 import hub_layouts as L
 import main as M
@@ -154,6 +155,66 @@ def _build(doc: B.Doc, out: Path, rev: int) -> None:
         DT.DeckTemplate(B.build(doc, out, logos(), rev), M.cfg.slot_by_class, M.cfg.ppt.info_box_name)
     except DT.TemplateError as e:
         raise HTTPException(400, str(e)) from e
+
+
+# ── 번호 규칙 ─────────────────────────────────────────────────────────────────
+class IdRule(BaseModel):
+    name: str = ""
+    min: int = 1
+    max: int = 20
+    free: bool = False          # 영문과 '-' 도 받는다
+
+
+def _rule(r: IdRule) -> dict:
+    """규칙 → 식과 견본. 폴더 · 파일 이름에 들어가므로 영문 · 숫자 · '-' 밖은 받지 않는다."""
+    if r.free:
+        n = max(r.min, min(r.max, 5))
+        rx, sample = rf"[A-Za-z0-9][A-Za-z0-9-]{{{r.min - 1},{r.max - 1}}}", ("A" + "1" * (n - 1))[:n]
+    else:
+        rx, sample = rf"\d{{{r.min},{r.max}}}[A-Z]?", "2" * r.min
+    return {**r.model_dump(), "rx": rx, "sample": sample}
+
+
+def id_rules() -> dict:
+    o, h = M.cfg.identifiers.ortho_id.digits, M.cfg.identifiers.hospital_id.digits
+    saved = _settings().get("ids")
+    base = {"ortho": IdRule(name="교정번호", min=o, max=o), "hospital": IdRule(name="병원번호", min=h, max=h)}
+    if isinstance(saved, dict):
+        try:
+            base = {k: IdRule(**saved[k]) if isinstance(saved.get(k), dict) else v for k, v in base.items()}
+        except ValidationError:
+            saved = None
+    return {"custom": isinstance(saved, dict), **{k: _rule(v) for k, v in base.items()}}
+
+
+class IdRulesReq(BaseModel):
+    ortho: IdRule | None = None
+    hospital: IdRule | None = None
+
+
+@router.post("/api/id-rules")
+def id_rules_set(req: IdRulesReq):
+    """번호 규칙. 둘 다 비우면 처음 규칙으로 돌아간다. 읽히는 환자 폴더 수를 함께 돌려준다."""
+    new = {}
+    for k in ("ortho", "hospital"):
+        r = getattr(req, k)
+        if r is None:
+            continue
+        r.name = re.sub(r"[\x00-\x1f<>]", "", r.name).strip()[:20]
+        if not r.name:
+            raise HTTPException(400, "번호 이름을 적으세요")
+        if not 1 <= r.min <= r.max <= 20:
+            raise HTTPException(400, "자릿수는 1~20 입니다")
+        new[k] = r.model_dump()
+    with _LOCK:
+        d = _settings()
+        d.pop("ids", None)
+        if new:
+            d["ids"] = new
+        _write(home() / "_settings.json", json.dumps(d, ensure_ascii=False, indent=1).encode())
+    M._load_id_rules()
+    got = M.patients()
+    return {"rules": id_rules(), "read": len(got["patients"]), "skipped": len(got["skipped"])}
 
 
 # ── 화면 ──────────────────────────────────────────────────────────────────────
@@ -316,7 +377,7 @@ def import_ppt(file: UploadFile = File(...)):
     if not data.startswith(b"PK"):
         raise HTTPException(400, "PowerPoint 문서(.pptx)가 아닙니다")
     try:
-        return I.read(data, M.classifier)
+        return I.read(data, M.classifier, file.filename or "")
     except Exception as e:                                        # noqa: BLE001
         raise HTTPException(400, f"PPT 를 읽지 못했습니다: {type(e).__name__}") from e
 
@@ -374,6 +435,79 @@ def preview(doc: dict = Body(...)):
         shutil.rmtree(tmp, ignore_errors=True)
     return Response(bio.getvalue(), headers={"Content-Disposition": "attachment; filename=template.pptx"},
                     media_type="application/vnd.openxmlformats-officedocument.presentationml.presentation")
+
+
+# ── 손으로 만든 환자 PPT ──────────────────────────────────────────────────────
+def _marks_file() -> Path:
+    return home() / "_decks.json"
+
+
+def _deck_key(path: Path) -> str:
+    try:
+        return M.N.nfc(Path(path).resolve().relative_to(M.ROOT.resolve()).as_posix())
+    except ValueError:
+        return M.N.nfc(str(path))
+
+
+def open_deck(path):
+    """환자 PPT 를 연다. 확인받아 둔 표시가 있으면 새겨서 돌려준다(파일은 그대로다)."""
+    prs = M.T.load_presentation(path)
+    D.apply(prs, D.load(_marks_file()).get(_deck_key(path)))
+    return prs
+
+
+def style_of(tpl) -> dict:
+    return {"visit": tpl.label["visit"], "made": tpl.made}
+
+
+def needs_confirm(prs) -> bool:
+    """기본 템플릿을 직접 만든 병원에서, 손으로 만든 PPT 를 처음 열었는가.
+
+    우리 기본 양식을 쓰는 곳은 지금까지의 십자뷰 인식을 그대로 쓴다 — 확인 화면이 없다.
+    """
+    return default_id() != BUILTIN and not D.is_ours(prs, M.cfg.ppt.info_box_name)
+
+
+def _patient_deck(folder: str) -> Path:
+    d = M._patient_path(folder)
+    try:
+        ids = M._parse_folder(d.name, label="폴더명", **M._ID_RULES)
+    except M.N.NamingError as e:
+        raise HTTPException(400, str(e)) from e
+    p = M._find_ppt(M._patient_files(d), d, ids)
+    if p is None:
+        raise HTTPException(404, "PPT 가 없습니다")
+    return p
+
+
+@router.get("/api/deck/guess")
+def deck_guess(folder: str):
+    p = _patient_deck(folder)
+    tpl = load(default_id())
+    return {"ppt": p.name, "date": tpl.label["date"], **D.guess(M.T.load_presentation(p), M.classifier, tpl.label["date"])}
+
+
+class ConfirmReq(BaseModel):
+    folder: str
+    visits: list[dict]
+
+
+@router.post("/api/deck/confirm")
+def deck_confirm(req: ConfirmReq):
+    p, tid = _patient_deck(req.folder), default_id()
+    try:
+        got = D.clean({"visits": req.visits}, M.TPL.slot_of)
+    except (ValueError, KeyError, TypeError) as e:
+        raise HTTPException(400, str(e)) from e
+    if not got["visits"]:
+        raise HTTPException(400, "내원 기록을 한 장 이상 고르세요")
+    with _LOCK:
+        d = D.load(_marks_file())
+        d[_deck_key(p)] = {**got, "template": tid, "rev": (revs(tid) or [1])[-1]}
+        _write(_marks_file(), json.dumps(d, ensure_ascii=False).encode())
+    M._VISITS_CACHE.clear()
+    M._PV_CACHE.clear()
+    return {"ok": True, "visits": len(got["visits"])}
 
 
 # main 과 이 파일은 서로를 부른다. 붙이는 일은 이쪽 끝에서 한다 (fastlap.py 끝 주석 참고).

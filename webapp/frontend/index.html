@@ -287,7 +287,7 @@
   <div class="fields">
     <label class="fld"><span>이름</span>
       <input id="f-name" placeholder="김하늘" autocomplete="off"></label>
-    <label class="fld"><span>교정과 환자번호</span>
+    <label class="fld"><span id="f-ortho-t">교정과 환자번호</span>
       <input id="f-ortho" inputmode="numeric" autocomplete="off"></label>
   </div>
   <label class="fld" id="f-tpl-row" hidden><span>템플릿</span><select id="f-tpl"></select></label>
@@ -295,7 +295,7 @@
   <p class="err" id="new-err"></p>
   <menu>
     <button class="btn" id="new-cancel">취소</button>
-    <button class="btn primary" id="new-ok">차수 A로 시작 ▶</button>
+    <button class="btn primary" id="new-ok">시작 ▶</button>
   </menu>
 </dialog>
 
@@ -349,6 +349,12 @@
     <div class="sec">
     <details class="fold" open>
     <summary hidden>이름 양식</summary>
+    <div class="idrule"><b>환자번호</b>
+      <input id="idr-name" class="in" maxlength="20" aria-label="번호 이름" placeholder="차트번호">
+      <input id="idr-min" class="in" type="number" min="1" max="20" aria-label="최소 자릿수"><span>~</span><input id="idr-max" class="in" type="number" min="1" max="20" aria-label="최대 자릿수"><span>자리</span>
+      <label><input type="checkbox" id="idr-free"> 영문 · -</label>
+      <button class="btn" id="idr-save">저장</button><button class="btn ghost" id="idr-reset">처음대로</button>
+      <span id="idr-msg"></span></div>
     <div class="seg" id="pat-kind" style="margin:2px 0 8px">
       <button data-k="folder" aria-pressed="true">폴더</button>
       <button data-k="ppt" aria-pressed="false">PPT 파일</button>

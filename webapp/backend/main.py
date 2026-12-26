@@ -66,6 +66,23 @@ _ID_RULES = dict(hospital_digits=cfg.identifiers.hospital_id.digits,
                  ortho_digits=cfg.identifiers.ortho_id.digits,
                  name_regex=cfg.identifiers.name.allow_regex)
 
+
+def _load_id_rules() -> dict:
+    """병원이 정한 번호 규칙을 읽어 `_ID_RULES` 에 얹는다. 정하지 않았으면 config 의 자릿수다."""
+    r = _HUB.id_rules()
+    for k in ("ortho_rx", "hospital_rx", "ortho_label"):
+        _ID_RULES.pop(k, None)
+    if r["custom"]:
+        _ID_RULES.update(ortho_rx=r["ortho"]["rx"], ortho_label=r["ortho"]["name"],
+                         hospital_rx=r["hospital"]["rx"])
+    return r
+
+
+def _probe_ids():
+    """형식이 되읽히는지 볼 견본 번호."""
+    r = _HUB.id_rules()
+    return N.Identifiers("홍길동", r["hospital"]["sample"], r["ortho"]["sample"])
+
 # 자동 프레이밍 모델. 없으면 None 이고 초진은 종전대로 cover-fit 으로 놓인다.
 framer = Fr.load_framer(cfg)
 # PPT 양식. 세션은 시작할 때의 것을 들고 끝까지 간다(`Session.tpl`) — 작업 도중에
@@ -2267,7 +2284,11 @@ def _ppt_visit_letters(path: Path, allow_open: bool = True) -> dict | None:
     if not allow_open:
         return None
     try:
-        out = Rd.scan_ppt_visits(T.load_presentation(path), cfg)
+        prs = _HUB.open_deck(path)
+        out = Rd.scan_ppt_visits(prs, cfg)
+        if _HUB.needs_confirm(prs):             # 손으로 만든 PPT — 확인받기 전에는 차수를 말하지 않는다
+            out = {**_EMPTY_SCAN, "slides": out["slides"], "confirm": True}
+        out["style"] = _HUB.style_of(_template_of(prs))
     except Exception:                                   # noqa: BLE001 — 잠금·손상
         out = _EMPTY_SCAN
     if len(_VISITS_CACHE) > 256:
@@ -2361,6 +2382,9 @@ def _scan_patient(d: Path, deep: bool = True) -> dict | None:
         "visits": visits, "next_visit": N.next_visit_letter(visits),
         "visit_dates": {L: date_of(L) for L in visits},
         "ppt": ppt_name,
+        "confirm": bool(scan.get("confirm")),
+        # 이 환자의 템플릿이 차수를 적는 법 (num · letter · none) 과 직접 만든 것인지
+        "style": scan.get("style") or _HUB.style_of(_HUB.load(_HUB.default_id())),
         # 차수 칸이 "아직 안 읽었다"인가 "정말 비었다"인가. 화면이 둘을 달리 그린다.
         "pending": pending,
         # 확인 줄 재료 — 인식된 차수(슬라이드 번호 포함), 제외된 라벨 장, 폴백 여부.
@@ -2416,6 +2440,7 @@ def open_file(req: OpenFileReq):
 @app.get("/api/patients")
 def patients():
     """Setup 화면의 환자 목록. 규칙에 안 맞는 폴더는 세지만 싣지 않는다."""
+    id_rules = _load_id_rules()          # 다른 컴퓨터에서 바꿨을 수 있다
     root = ROOT
     root.mkdir(parents=True, exist_ok=True)
     found, skipped = [], []
@@ -2428,6 +2453,7 @@ def patients():
             "root": str(root.resolve()),
             "rules": {"hospital_digits": cfg.identifiers.hospital_id.digits,
                       "ortho_digits": cfg.identifiers.ortho_id.digits,
+                      "ids": id_rules,
                       # 새 환자 미리보기용 — 실제로 만들어질 모습. 인식 전용
                       # 블록(순번 등)과 병원번호는 생성 때 없는 셈 친다.
                       "folder_pattern": N.strip_recognition(
@@ -2490,7 +2516,7 @@ def ppt_preview(folder: str):
     if hit and hit[0] == mt:
         return hit[1]
     try:
-        prs = T.load_presentation(path)
+        prs = _HUB.open_deck(path)
     except OSError:                     # PowerPoint 잠금 등 — 미리보기만 조용히 생략
         return {"slots": {}, "faces": []}
     slots: dict[str, str] = {}
@@ -2826,8 +2852,22 @@ def _template_of(prs):
     for slide in reversed(list(prs.slides)):
         st = Rd.read_stamp(slide)
         if st:
-            return _HUB.load(st["template"], st["rev"])
+            return _HUB.load(st["template"], st["rev"]).fit_to((emu_to_cm(prs.slide_width), emu_to_cm(prs.slide_height)))
     return TPL
+
+
+def _same_arrangement(windows: dict[str, WindowCm], tpl) -> bool:
+    """직전 차수의 배치가 이 템플릿과 같은 모양인가 — 자리마다 가장 가까운 템플릿 칸이 제 칸인가."""
+    def mid(w):
+        return w.x + w.w / 2, w.y + w.h / 2
+    want = {k: mid(w) for k, w in tpl.slot_windows.items() if k not in tpl.absent}
+    for k, w in windows.items():
+        if k not in want:
+            continue
+        x, y = mid(w)
+        if min(want, key=lambda q: (want[q][0] - x) ** 2 + (want[q][1] - y) ** 2) != k:
+            return False
+    return True
 
 
 class OpenReq(BaseModel):
@@ -2896,24 +2936,33 @@ def session_open(req: OpenReq):
     if has_ppt:
         s.ppt_path = ppt_path
         try:
-            prs = T.load_presentation(ppt_path)
+            prs = _HUB.open_deck(ppt_path)
         except PermissionError:
             raise HTTPException(409, "PPT가 다른 프로그램(PowerPoint)에서 열려 "
                                      "있습니다 — 닫은 뒤 다시 시도해 주세요")
         # 차수 장부를 **먼저** 센다 — 레이아웃·기준영상·표기·계측선이 모두 같은
         # 한 장(직전 차수)에서 와야 하고, 그 장을 여기서 한 번 정한다.
         if not s.fast:
+            if _HUB.needs_confirm(prs):          # 손으로 만든 PPT 는 처음 한 번 확인받는다
+                shutil.rmtree(s.tmp, ignore_errors=True)
+                return JSONResponse(status_code=409, content={
+                    "error": "deck_confirm", "folder": d.name, "detail": "처음 여는 PPT 입니다"})
             _use_template(s, _template_of(prs))
         s.slide_cm = (emu_to_cm(prs.slide_width), emu_to_cm(prs.slide_height))
         scan = Rd.scan_ppt_visits(prs, cfg)
         src_no = _prev_visit_slide_no(scan)
         s.slot_windows = _layout_from_ppt(prs, src_no, s.tpl)
+        ref_windows = s.slot_windows
+        if s.tpl.made and not _same_arrangement(s.slot_windows, s.tpl):
+            s.slot_windows = dict(s.tpl.slot_windows)     # 배치가 다른 PPT — 새 장은 템플릿대로
         # 기준영상도 그 PPT의 창으로 복원해야 정합이 같은 좌표계에서 이뤄진다.
         # **Fastest Lap 은 복원하지 않는다.** 그쪽 기준은 사람이 떨어뜨린 사진에서
         # 오고(fastlap._ref_bake), 여기서 되살린 그림은 곧바로 덮이거나 버려진다 —
         # 차수마다 다섯 장을 디코드하는 값이 통째로 헛돈다.
-        seen = {} if s.fast else Rd.read_all_visits(prs, cfg, PPC, s.slot_windows)
+        seen = {} if s.fast else Rd.read_all_visits(prs, cfg, PPC, ref_windows)
         s.references = Rd.references_for_registration(seen) if seen else {}
+        if s.tpl.made:
+            Rd.refit_references(s.references, s.slot_windows, PPC)
         if not s.references and not s.fast:
             # PPT 는 찾았는데 기준영상이 0 — 라벨(차수)을 못 읽었거나 십자뷰가
             # 인식 조건에 안 맞는 것이다. 정합이 왜 안 됐는지 나중에 추적하게 남긴다.
@@ -2995,6 +3044,7 @@ def session_open(req: OpenReq):
             "folder_exists": d.is_dir(), "ppt_exists": has_ppt,
             "windows": _windows_json(s.slot_windows),
             "case": _face_layout_json(s.tpl, s.mode),
+            "style": _HUB.style_of(s.tpl),
             "template": {"id": s.tpl.id, "rev": s.tpl.rev, "name": s.tpl.name},
             "ids": {"name": ids.name, "hospital_id": ids.hospital_id,
                     "ortho_id": ids.ortho_id}}
@@ -4608,7 +4658,7 @@ def _compose_deck(s, pl_plan: dict, tx, date_str: str, ppt_name: str) -> None:
         # python-pptx 는 열면서 내용을 전부 메모리로 가져오고 파일을 놓는다 —
         # 사본이 할 일이 없었다. 131MB 덱에서는 그 복사가 고스란히 기다림이었고
         # 미리보기를 누를 때마다 되풀이됐다. 쓰기는 언제나 다른 경로로 나간다.
-        prs = T.load_presentation(s.ppt_path)
+        prs = _HUB.open_deck(s.ppt_path)      # 확인받은 차수 표시도 함께 저장된다
         # 확인 줄에서 고쳤으면 "그 번호의 장 뒤", 아니면 날짜순 규칙.
         # n 번 장 뒤 = 0-기반 삽입 위치 n (그래서 새 장은 n+1 번이 된다).
         pos = getattr(s, "insert_after", None)
@@ -4647,7 +4697,9 @@ def _compose_deck(s, pl_plan: dict, tx, date_str: str, ppt_name: str) -> None:
             CD.replace_with_copied_box(slide, key, inherit[key])
     # 사람이 그려 둔 선·화살표 등 — 설정에 따라 직전 장에서 가져온다
     if s.mode == "revisit":
-        _inherit_shapes(src_slide, slide, _copy_shapes(),
+        # 템플릿으로 만든 장끼리만 물려받는다 — 손으로 만든 장의 선은 이미 템플릿에 들어 있다
+        by_app = src_slide is None or not s.tpl.made or any(sh.name.startswith("BACKDROP_") for sh in src_slide.shapes)
+        _inherit_shapes(src_slide if by_app else None, slide, _copy_shapes(),
                         emu_to_cm(prs.slide_width), set(inherit))
 
     # 2) 구내 슬롯 삽입 — 상자의 대표(0번)만 슬라이드에 들어간다
@@ -5529,8 +5581,7 @@ def _apply_prefs(req: "PrefsReq", d: dict) -> None:
             # 인식 전용 블록(순번·*·자릿수 범위)은 생성 때 빠지므로, 실제로
             # 만들어질 모습(생성형)으로 검사한다.
             gen = N.strip_recognition(pat)
-            probe = N.Identifiers("홍길동", "1" * cfg.identifiers.hospital_id.digits,
-                                  "2" * cfg.identifiers.ortho_id.digits)
+            probe = _probe_ids()
             try:
                 N.parse_pattern(N.folder_name(probe, gen), gen, label="폴더명",
                                 **_ID_RULES)
@@ -5544,8 +5595,7 @@ def _apply_prefs(req: "PrefsReq", d: dict) -> None:
             d.pop("folder_patterns", None)      # 빈 목록 = 기본 형식만
     if req.ppt_patterns is not None:
         pats = []
-        probe = N.Identifiers("홍길동", "1" * cfg.identifiers.hospital_id.digits,
-                              "2" * cfg.identifiers.ortho_id.digits)
+        probe = _probe_ids()
         for pat in (p.strip() for p in req.ppt_patterns):
             if not pat:
                 continue

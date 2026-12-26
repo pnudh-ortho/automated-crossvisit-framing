@@ -27,7 +27,7 @@ from pptx.oxml.ns import qn
 import naming
 
 from coords import WindowCm, emu_to_cm
-from ppt_writer import PHOTO_NAME_PREFIX
+from ppt_writer import PHOTO_NAME_PREFIX, read_slot_windows
 from template import find_shape, shape_window_cm
 
 
@@ -307,6 +307,11 @@ def read_visit_slide(slide, slide_index: int, cfg, px_per_cm: float,
                     label_text=text)
     vs.status_text = _status_text(slide)
 
+    # 직접 만든 템플릿의 덱은 장마다 배치가 다를 수 있다(확인받은 수제 장 뒤에 템플릿 장이
+    # 이어진다). 그런 장은 **제 칸**으로 복원한다.
+    if read_stamp(slide):
+        windows = {**(windows or _SLOT_WINDOWS), **read_slot_windows(slide, _SLOT_WINDOWS)}
+
     # 슬롯별 사진 도형 (PHOTO_SLOT_x). 창 좌표는 config 슬롯 좌표 사용
     # (앵커가 삭제되었으므로 템플릿 슬롯 기준을 쓴다 — ppt_reader.slot_windows 주입).
     for pic in slide.shapes:
@@ -501,6 +506,27 @@ def scan_ppt_visits(prs, cfg) -> dict:
         "fallback": bool(labeled) and not cross,
         "slides": len(prs.slides._sldIdLst),
     }
+
+
+def refit_references(refs: dict[str, dict[str, np.ndarray]], windows: dict[str, WindowCm],
+                     px_per_cm: float) -> None:
+    """기준영상을 이번에 쓸 칸의 크기로 맞춘다.
+
+    정합은 기준영상의 픽셀 좌표로 답을 내고 그 답을 이번 칸에 그대로 쓴다. 직전 차수의 칸이
+    더 컸다면 좌표가 그만큼 커서 사진이 칸 밖으로 밀린다. 비율이 다르면 가운데를 맞춰 채운다.
+    """
+    for slot, by_visit in refs.items():
+        w = windows.get(slot)
+        if w is None:
+            continue
+        W, H = max(1, round(w.w * px_per_cm)), max(1, round(w.h * px_per_cm))
+        for visit, img in by_visit.items():
+            h0, w0 = img.shape[:2]
+            if (w0, h0) == (W, H):
+                continue
+            k = max(W / w0, H / h0)
+            m = np.float32([[k, 0, (W - w0 * k) / 2], [0, k, (H - h0 * k) / 2]])
+            by_visit[visit] = cv2.warpAffine(img, m, (W, H), flags=cv2.INTER_AREA if k < 1 else cv2.INTER_LINEAR)
 
 
 def references_for_registration(visits: list[VisitSlide]) -> dict[str, dict[str, np.ndarray]]:

@@ -133,7 +133,8 @@ def read_slot_windows(slide, slot_names) -> dict[str, WindowCm]:
     """
     out: dict[str, WindowCm] = {}
     for slot in slot_names:
-        sh = find_shape(slide, backdrop_shape_name(slot)) or find_shape(slide, slot)
+        sh = (find_shape(slide, backdrop_shape_name(slot)) or find_shape(slide, slot)
+              or find_shape(slide, photo_shape_name(slot)))       # 손으로 만든 장에 이름만 붙인 사진
         if sh is not None:
             out[slot] = shape_window_cm(sh)
     return out
@@ -175,6 +176,29 @@ def place_photo_in_slot(slide, slot_name: str, image_path: str | Path,
     return place_photo_in_window(slide, slot_name, shape_window_cm(anchor),
                                  image_path, photo_wh, placement, letterbox_color,
                                  flip_v=flip_v)
+
+
+def scale_slide(slide, k: float, dx_cm: float, dy_cm: float) -> None:
+    """장 전체를 k 배로 줄여 옮긴다 — 자리 · 글자 · 선 · 표까지 함께."""
+    dx, dy = cm_to_emu(dx_cm), cm_to_emu(dy_cm)
+    for el in slide.shapes._spTree.iter():
+        tag = etree.QName(el).localname if isinstance(el.tag, str) else ""
+        if tag == "off" and el.get("x") is not None:
+            el.set("x", str(round(int(el.get("x")) * k) + dx))
+            el.set("y", str(round(int(el.get("y")) * k) + dy))
+        elif tag == "ext" and el.get("cx") is not None:
+            el.set("cx", str(round(int(el.get("cx")) * k)))
+            el.set("cy", str(round(int(el.get("cy")) * k)))
+        elif tag in ("gridCol", "ln", "lnB") and el.get("w"):
+            el.set("w", str(round(int(el.get("w")) * k)))
+        elif tag == "tr" and el.get("h"):
+            el.set("h", str(round(int(el.get("h")) * k)))
+        elif tag in ("rPr", "endParaRPr") and el.get("sz"):
+            el.set("sz", str(max(100, round(int(el.get("sz")) * k))))
+        elif tag == "bodyPr":
+            for a in ("lIns", "tIns", "rIns", "bIns"):
+                if el.get(a):
+                    el.set(a, str(round(int(el.get(a)) * k)))
 
 
 def _round(shape, pct: float) -> None:
