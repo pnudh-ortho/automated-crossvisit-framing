@@ -1649,12 +1649,57 @@ def discard_session(s: "Session") -> None:
 # 모든 요청이 갱신하는 `touched` 그대로다 — 살아 있는지 짐작하지 않는다.
 
 
+@contextlib.contextmanager
+def _hold(sid: str):
+    """무거운 작업(정합 · 확정 저장) 동안 세션을 붙잡는다.
+
+    탭을 닫는 순간(확정 저장을 누르고 바로 닫는 경우 등) 닫힘 신호가 와도 임시 폴더를
+    지우면 저장이 사진을 복사하다 끊긴다. 그래서 작업 중이면 "닫아 달라"는 표시만 남기고,
+    마지막 작업이 끝날 때 지운다. 확정 저장은 끝에 스스로 세션을 버리므로 그 뒤엔 할 일이 없다.
+    """
+    # 요청은 여러 스레드에서 동시에 돈다 — 셈과 "아직 등록부에 있나" 를 한 잠금 안에서 본다.
+    # 닫기가 먼저 등록부에서 뺐으면 붙잡지 않는다(본문의 get_session 이 410 으로 멈춘다).
+    with _HOLD_LOCK:
+        s = SESSIONS.get(sid)
+        if s is not None:
+            s.busy_ops = getattr(s, "busy_ops", 0) + 1
+    try:
+        yield
+    finally:
+        if s is not None:
+            with _HOLD_LOCK:
+                s.busy_ops -= 1
+                drop = s.busy_ops <= 0 and getattr(s, "close_requested", False) and SESSIONS.get(s.id) is s
+                if drop:
+                    SESSIONS.pop(s.id, None)
+            if drop:
+                shutil.rmtree(s.tmp, ignore_errors=True)
+
+
+_HOLD_LOCK = threading.Lock()
+
+
+def close_or_defer(s: "Session") -> bool:
+    """세션을 닫는다 — 정합·확정 저장이 도는 중이면 끝난 뒤로 미룬다. 지금 지웠으면 True.
+
+    사람이 요청한 닫기(탭 닫힘 · "버리고 업데이트")는 모두 여기를 지난다. 돌고 있는 저장을
+    끊으면 사진이 반쯤 옮겨진다.
+    """
+    with _HOLD_LOCK:                     # 검사와 등록부에서 빼기를 한 번에 — 사이에 저장이 끼어들 틈이 없다
+        if getattr(s, "busy_ops", 0) > 0:
+            s.close_requested = True
+            return False
+        SESSIONS.pop(s.id, None)
+    shutil.rmtree(s.tmp, ignore_errors=True)
+    return True
+
+
 @app.post("/api/session/{sid}/close")
 def session_close(sid: str):
-    """탭이 닫힐 때(sendBeacon). 이미 없으면 조용히 넘어간다."""
+    """탭이 닫힐 때(sendBeacon). 이미 없으면 조용히 넘어간다. 작업 중이면 끝난 뒤에 지운다."""
     s = SESSIONS.get(sid)
     if s:
-        discard_session(s)
+        close_or_defer(s)
     return {"ok": True}
 
 
@@ -3095,11 +3140,12 @@ class RegisterReq(BaseModel):
 
 @app.post("/api/register/{sid}")
 def register_session(sid: str, req: RegisterReq = Body(default=RegisterReq())):
-    """배정이 확정된 뒤 도는 무거운 단계. 화면은 슬롯을 하나씩 부르며 진행을 보인다."""
-    s = get_session(sid)
-    done = _frame(s, req.slots, force=req.force)
-    return {"done": done, "photos": [_photo_json(s, p) for p in s.photos],
-            "review": _review_json(s)}
+    with _hold(sid):   # 닫힘 신호가 와도 이 작업이 끝날 때까지 세션을 지우지 않는다
+        """배정이 확정된 뒤 도는 무거운 단계. 화면은 슬롯을 하나씩 부르며 진행을 보인다."""
+        s = get_session(sid)
+        done = _frame(s, req.slots, force=req.force)
+        return {"done": done, "photos": [_photo_json(s, p) for p in s.photos],
+                "review": _review_json(s)}
 
 
 def _classify(s: "Session", targets: list[Photo]) -> None:
@@ -4563,63 +4609,64 @@ def _compose_deck(s, pl_plan: dict, tx, date_str: str, ppt_name: str) -> None:
 
 @app.post("/api/commit/{sid}")
 def commit(sid: str, allow_missing: bool = False):
-    s = get_session(sid)
-    pl_plan = _build_plan(s)
-    missing = pl_plan["missing"]
-    if missing and not allow_missing:
-        return JSONResponse(status_code=409, content={"error": "missing_slots", "missing": missing})
+    with _hold(sid):   # 닫힘 신호가 와도 이 작업이 끝날 때까지 세션을 지우지 않는다
+        s = get_session(sid)
+        pl_plan = _build_plan(s)
+        missing = pl_plan["missing"]
+        if missing and not allow_missing:
+            return JSONResponse(status_code=409, content={"error": "missing_slots", "missing": missing})
 
-    # PPT 에 기록되는 방문 날짜 — 확정을 누른 날이 아니라 사진을 찍은 날.
-    date_str = (_photo_date(s) or datetime.now()).strftime(cfg.ppt.info_date_format)
-    ppt_name = pl_plan["ppt"]
+        # PPT 에 기록되는 방문 날짜 — 확정을 누른 날이 아니라 사진을 찍은 날.
+        date_str = (_photo_date(s) or datetime.now()).strftime(cfg.ppt.info_date_format)
+        ppt_name = pl_plan["ppt"]
 
-    # PowerPoint 가 열어 둔 PPT 는 덮어쓸 수 없다 — 무거운 작업 전에 먼저 알린다.
-    # 보는 대상은 재진 덱이 아니라 **이번에 덮어쓸 그 파일**이다. 초진이라도 같은
-    # 이름의 덱이 이미 있고 열려 있을 수 있는데, 예전에는 그때만 검사를 건너뛰어
-    # 무거운 조립을 다 마친 뒤 이동 단계에서야 실패했다.
-    target_ppt = s.patient_dir / pl_plan["ppt"]
-    if target_ppt.exists():
+        # PowerPoint 가 열어 둔 PPT 는 덮어쓸 수 없다 — 무거운 작업 전에 먼저 알린다.
+        # 보는 대상은 재진 덱이 아니라 **이번에 덮어쓸 그 파일**이다. 초진이라도 같은
+        # 이름의 덱이 이미 있고 열려 있을 수 있는데, 예전에는 그때만 검사를 건너뛰어
+        # 무거운 조립을 다 마친 뒤 이동 단계에서야 실패했다.
+        target_ppt = s.patient_dir / pl_plan["ppt"]
+        if target_ppt.exists():
+            try:
+                with open(target_ppt, "rb+"):
+                    pass
+            except PermissionError:
+                return JSONResponse(status_code=409, content={
+                    "error": "ppt_locked",
+                    "detail": "PPT가 다른 프로그램(PowerPoint)에서 열려 있습니다 — "
+                              "닫은 뒤 다시 확정해 주세요"})
+
         try:
-            with open(target_ppt, "rb+"):
-                pass
-        except PermissionError:
-            return JSONResponse(status_code=409, content={
-                "error": "ppt_locked",
-                "detail": "PPT가 다른 프로그램(PowerPoint)에서 열려 있습니다 — "
-                          "닫은 뒤 다시 확정해 주세요"})
+            with S.Transaction(s.patient_dir) as tx:
+                _compose_deck(s, pl_plan, tx, date_str, ppt_name)
+                moved = tx.commit()
 
-    try:
-        with S.Transaction(s.patient_dir) as tx:
-            _compose_deck(s, pl_plan, tx, date_str, ppt_name)
-            moved = tx.commit()
+            S.append_audit(LOG_FILE, {
+                "event": "commit", "mode": s.mode, "visit": s.visit,
+                "patient": s.patient_dir.name,
+                # 이름이 아니라 환자 폴더 기준 상대경로 — 원본은 raw/ 하위로 간다
+                "files": [p.relative_to(s.patient_dir).as_posix() for p in moved],
+                "slots": {k: _photo(s, v).label for k, v in s.slots.items()},
+                # 추가 작업용은 슬라이드에 없어 파일명으로만 추적된다 — 여기 남긴다
+                "extras": [e["file"] for e in pl_plan["extras"]],
+            })
+        except PermissionError as e:
+            S.append_audit(LOG_FILE,
+                           {"event": "commit_failed", "error": str(e)})
+            raise HTTPException(409, "PPT가 다른 프로그램(PowerPoint)에서 열려 있어 "
+                                     "저장하지 못했습니다(롤백됨) — 닫고 다시 확정해 "
+                                     "주세요")
+        except Exception as e:
+            S.append_audit(LOG_FILE,
+                           {"event": "commit_failed", "error": str(e)})
+            raise HTTPException(500, f"확정 실패(롤백됨): {e}")
 
-        S.append_audit(LOG_FILE, {
-            "event": "commit", "mode": s.mode, "visit": s.visit,
-            "patient": s.patient_dir.name,
-            # 이름이 아니라 환자 폴더 기준 상대경로 — 원본은 raw/ 하위로 간다
-            "files": [p.relative_to(s.patient_dir).as_posix() for p in moved],
-            "slots": {k: _photo(s, v).label for k, v in s.slots.items()},
-            # 추가 작업용은 슬라이드에 없어 파일명으로만 추적된다 — 여기 남긴다
-            "extras": [e["file"] for e in pl_plan["extras"]],
-        })
-    except PermissionError as e:
-        S.append_audit(LOG_FILE,
-                       {"event": "commit_failed", "error": str(e)})
-        raise HTTPException(409, "PPT가 다른 프로그램(PowerPoint)에서 열려 있어 "
-                                 "저장하지 못했습니다(롤백됨) — 닫고 다시 확정해 "
-                                 "주세요")
-    except Exception as e:
-        S.append_audit(LOG_FILE,
-                       {"event": "commit_failed", "error": str(e)})
-        raise HTTPException(500, f"확정 실패(롤백됨): {e}")
-
-    # 다음에도 같은 덱으로 이어지도록 이번에 쓴 파일을 기억한다
-    _remember_ppt(str(s.patient_dir), ppt_name)
-    result = {"ok": True, "patient_dir": str(s.patient_dir),
-              "ppt": ppt_name, "visit": s.visit,
-              "files": [p.relative_to(s.patient_dir).as_posix() for p in moved]}
-    discard_session(s)   # 업로드 원본은 환자 폴더로 복사됐다 — 임시본을 남기지 않는다
-    return result
+        # 다음에도 같은 덱으로 이어지도록 이번에 쓴 파일을 기억한다
+        _remember_ppt(str(s.patient_dir), ppt_name)
+        result = {"ok": True, "patient_dir": str(s.patient_dir),
+                  "ppt": ppt_name, "visit": s.visit,
+                  "files": [p.relative_to(s.patient_dir).as_posix() for p in moved]}
+        discard_session(s)   # 업로드 원본은 환자 폴더로 복사됐다 — 임시본을 남기지 않는다
+        return result
 
 
 def _revisit_insert_index(prs, scan: dict | None = None) -> int:
@@ -4829,7 +4876,7 @@ def update_apply(req: UpdateApplyReq = Body(default=UpdateApplyReq())):
     for sid in req.discard:
         s = SESSIONS.get(sid)
         if s:
-            discard_session(s)
+            close_or_defer(s)            # 다른 창에서 저장이 돌고 있으면 끊지 않는다 — 그 작업은 그대로 막는다
     st = _safe_check()
     if not st.has_update:
         return {"ok": False, "detail": st.reason or "이미 최신입니다"}

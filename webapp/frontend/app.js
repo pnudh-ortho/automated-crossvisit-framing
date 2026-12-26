@@ -1005,6 +1005,17 @@ const othersOf = () => STAGED.filter(p => !p.slot && !extraOf().includes(p.id));
 const extraOf = () => (REVIEW && REVIEW.extra) || [];
 const REF_LABEL = "기준";
 
+/* "기존 화면" — 같은 탭에서 떠나므로 확정 전 작업이 있으면 먼저 묻는다 */
+{ const bc = el("btn-classic");
+  if(bc) bc.addEventListener("click", async e => {
+    if(!hasUnsaved()) return;
+    e.preventDefault();
+    if(await uiConfirm(`담아둔 사진 ${STAGED.length}장과 조정값이 사라집니다\n기존 화면으로 갈까요?`,
+                       {ok: "기존 화면으로", danger: true})){
+      LEAVE_OK = true; location.href = bc.href;
+    }
+  }); }
+
 /* 추가 작업용의 창 비율 버튼 — 지금 모양의 **반대**를 글자로 보인다(누르면 그리 바뀐다).
    얼굴 라벨이면 세로가 기본. 바꾸면 서버가 조정값을 초기화하므로 다시 pick 해 그린다. */
 function syncShapeBtn(pid){
@@ -1361,7 +1372,10 @@ const api = async (url, opt) => {
     if(isJson && d?.trace) noteServerError(url, d.detail || "", d.trace);
     else if(!isJson && r.status >= 500) noteServerError(url, e.message, body);
     e.status = r.status; e.data = d;
-    if(r.status === 410) onSessionExpired();
+    // 410 은 **지금 세션**의 요청일 때만 만료로 본다 — 방금 버린 이전 세션의 늦은 응답이
+    // 새로 시작한 작업을 지우면 안 된다. 세션 번호는 주소나 본문 어딘가에 들어 있다.
+    if(r.status === 410 && SESSION &&
+       `${url} ${typeof opt?.body === "string" ? opt.body : ""}`.includes(SESSION.session_id)) onSessionExpired();
     throw e;
   }
   // 200 인데 JSON 이 아니다. null 을 조용히 돌려주면 부르는 쪽에서 엉뚱한 자리의
@@ -1752,7 +1766,25 @@ function closeServerSession(sid){
   if(!sid) return;
   try{ navigator.sendBeacon(`/api/session/${sid}/close`); }catch(e){}
 }
-addEventListener("pagehide", () => { if(SESSION) closeServerSession(SESSION.session_id); });
+// 뒤로/앞으로 캐시(persisted)에 들어가면 되돌아올 수 있으니 닫지 않는다 — 돌아오지 않으면
+// 업데이트 때 목록에 남는다. 진짜로 사라질 때만 닫는다.
+addEventListener("pagehide", e => { if(SESSION && !e.persisted) closeServerSession(SESSION.session_id); });
+
+/* 확정 전 작업이 있으면 탭 닫기 · 새로고침 전에 브라우저가 한 번 묻는다. 사람이 떠나기로
+   한 뒤에만 위 pagehide 가 세션을 닫는다. 앱 안에서 이미 물어 본 이동(기존 화면)은 건너뛴다. */
+let LEAVE_OK = false;
+const hasUnsaved = () => !!(SESSION && STAGED && STAGED.length);
+addEventListener("beforeunload", e => {
+  if(LEAVE_OK || !hasUnsaved()) return;
+  e.preventDefault(); e.returnValue = "";
+});
+/* 드롭존 밖에 사진을 떨어뜨리면 브라우저가 그 파일을 탭에 열어 작업이 사라진다 — 막는다.
+   드롭존·상자는 제 핸들러에서 따로 받는다(여기서는 기본 동작만 끈다). */
+addEventListener("dragover", e => {
+  if(!e.defaultPrevented && e.dataTransfer) e.dataTransfer.dropEffect = "none";   // 받는 곳이 아니면 "놓을 수 없음" 표시
+  e.preventDefault();
+});
+addEventListener("drop", e => e.preventDefault());
 
 function resetSession(){
   // 이 탭이 쥐던 세션은 서버에서도 버린다 — 되찾을 길이 없는 작업이 업데이트를 막지 않게.
@@ -2402,6 +2434,13 @@ async function clearStaged(pool){
 }
 
 async function ensureSession(){
+  // 세션을 만드는 중에 또 부르면(기준·오늘 칸에 연달아 떨어뜨림) 같은 약속을 기다린다
+  if(ensureSession.pending) return ensureSession.pending;
+  ensureSession.pending = ensureSessionOnce();
+  try{ return await ensureSession.pending; }
+  finally{ ensureSession.pending = null; }
+}
+async function ensureSessionOnce(){
   if(FAST && !picked) return fastFolderSession();
   if(SESSION && SESSION.folder === picked.folder) return SESSION;
   const err = el("vc-err");
@@ -3118,19 +3157,25 @@ function saveFaceEdit(){
   clearTimeout(FED.timer);
   el("face-saved").textContent = "…";
   FED.timer = setTimeout(async () => {
+    const sent = FED.cell;
     try{
       const r = await api("/api/face/adjust", {method:"POST",
         headers:{"Content-Type":"application/json"},
-        body: JSON.stringify({session_id: SESSION.session_id, cell: FED.cell,
+        body: JSON.stringify({session_id: SESSION.session_id, cell: sent,
                               dx: FED.dx, dy: FED.dy, scale: FED.scale, angle: FED.angle})});
+      // 그 사이 다른 자리로 옮겨 갔으면 이 응답으로 화면을 건드리지 않는다(늦게 온 응답)
+      if(FED.cell !== sent){ el("face-saved").textContent = "저장됨"; return; }
       // 서버가 cover 조건으로 배율을 되돌릴 수 있다 — 창에 빈틈이 생기지 않게
       if(r.clamped_scale && Math.abs(r.clamped_scale - FED.scale) > 1e-6){
         FED.scale = r.clamped_scale;
         syncFaceKnobs(); renderFaceEditor(); renderFaceCell(FED.cell);
       }
       if(r.face_editors && REVIEW){
-        REVIEW.face_editors = r.face_editors;          // 파생 자리(10·11)의 환산값까지 서버 기준으로
-        for(const m of faceMirrors()) if(m.from === FED.cell) renderFaceCell(m.cell);
+        // 보낸 자리의 파생 자리(10·11)만 서버 환산값으로 — 다른 자리의 화면 값은 건드리지 않는다
+        REVIEW.face_editors = REVIEW.face_editors || {};
+        for(const m of faceMirrors()) if(m.from === sent && r.face_editors[m.cell]){
+          REVIEW.face_editors[m.cell] = r.face_editors[m.cell]; renderFaceCell(m.cell);
+        }
       }
       el("face-saved").textContent = "저장됨";
     }catch(e){ el("face-saved").textContent = "저장 실패"; }
