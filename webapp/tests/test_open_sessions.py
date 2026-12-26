@@ -2,6 +2,7 @@
 import os
 import sys
 
+import pytest
 from starlette.testclient import TestClient
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "backend"))
@@ -119,8 +120,31 @@ def test_hold_after_close_does_not_resurrect_the_session():
     c = _client()
     sid = _first_session(c)
     s = main.get_session(sid)
-    assert main.close_or_defer(s) is True
-    with main._hold(sid):
-        pass
-    assert sid not in main.SESSIONS and getattr(s, "busy_ops", 0) == 0
+    main.discard_session(s)
+    with pytest.raises(main.HTTPException) as e:
+        with main._hold(sid):
+            pass
+    assert e.value.status_code == 410
+    assert sid not in main.SESSIONS and s.busy_ops == 0
     assert c.post(f"/api/commit/{sid}").status_code == 410
+
+
+def test_switching_the_root_does_not_cut_a_running_save(tmp_path):
+    """저장 위치를 바꿔도 다른 창에서 돌던 저장은 끝까지 간다."""
+    c = _client()
+    sid = _first_session(c)
+    with main._hold(sid) as s:
+        main._switch_root(tmp_path)
+        assert s.tmp.exists(), "저장 중에는 임시 사진을 지우지 않는다"
+    assert sid not in main.SESSIONS and not s.tmp.exists()
+
+
+def test_second_window_is_asked_before_overwriting_a_visit_saved_meanwhile():
+    """같은 환자를 두 창에서 열면 둘 다 A 차수다 — 나중 저장이 앞 저장을 말없이 덮지 않는다."""
+    c = _client()
+    a, b = _first_session(c), _first_session(c)
+    assert c.post(f"/api/commit/{a}").status_code == 200
+    r = c.post(f"/api/commit/{b}")
+    assert r.status_code == 409 and r.json()["error"] == "saved_meanwhile"
+    assert b in main.SESSIONS, "묻는 동안 작업은 남아 있어야 한다"
+    assert c.post(f"/api/commit/{b}?overwrite=true").status_code == 200

@@ -524,12 +524,12 @@ async def add_photos(sid: str, pool: str = "cur", files: list[UploadFile] = File
     if pool not in POOLS:
         raise HTTPException(400, "pool 은 ref 또는 cur")
     s = _fast(sid)
-    staged = await M._stage_photos(s, files, pool=pool)
+    staged, skipped = await M._stage_photos(s, files, pool=pool)
     if pool == "ref":
         # 기준은 들어오는 즉시 분류·베이크·캐시까지 백그라운드로 밀어 둔다.
         for photo in staged:
             EXEC.submit(_prewarm, s, photo)
-    return {"added": len(staged), **_state(s)}
+    return {"added": len(staged), "skipped": skipped, **_state(s)}
 
 
 @router.delete("/photos/{sid}")
@@ -595,8 +595,7 @@ class RegisterReq(BaseModel):
 
 @router.post("/register/{sid}")
 def register(sid: str, req: RegisterReq = Body(default=RegisterReq())):
-    with M._hold(sid):   # 닫힘 신호가 와도 이 작업이 끝날 때까지 세션을 지우지 않는다
-        s = _fast(sid)
+    with M._hold(_fast(sid).id) as s:
         done = _register(s, req.slots, force=req.force)
         return {"done": done, **_state(s)}
 
@@ -792,12 +791,12 @@ def prefs_get():
 def prefs_set(req: PrefsReq):
     """보낸 항목만 바꾼다. 화면이 늘 전부를 보내야 한다면 한 항목을 고칠 때마다
     나머지를 실어 나르다가 언젠가 하나를 빠뜨린다."""
-    path = M.SETTINGS_FILE                     # 읽은 그 파일에만 쓴다
-    try:
-        d = M.json.loads(path.read_text(encoding="utf-8"))
-    except Exception:                                             # noqa: BLE001
-        d = {}
+    with M._edit_settings() as d:
+        _apply_prefs(req, d)                   # 검증에 걸리면(400) 아무것도 쓰지 않는다
+    return _prefs_json()
 
+
+def _apply_prefs(req: PrefsReq, d: dict) -> None:
     if req.flip_defaults is not None:
         clean = {}
         for pool in POOLS:
@@ -850,10 +849,6 @@ def prefs_set(req: PrefsReq):
                     merged[k] = sv
             cur["aliases"] = merged
         d["naming"] = cur
-
-    path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(M.json.dumps(d, ensure_ascii=False, indent=2), encoding="utf-8")
-    return _prefs_json()
 
 
 @router.get("/naming")
@@ -1268,57 +1263,60 @@ class CommitReq(BaseModel):
 @router.post("/commit/{sid}")
 def commit(sid: str, req: CommitReq = Body(default=CommitReq()),
            allow_missing: bool = False):
-    with M._hold(sid):   # 닫힘 신호가 와도 이 작업이 끝날 때까지 세션을 지우지 않는다
-        """사진만 환자 폴더에 원자적으로 쓴다. 덱은 만들지도 고치지도 않는다."""
-        s = _fast(sid)
-        pl = _build_plan(s, set(req.overwrite))
-        dest = _dest(s)
-        if pl["missing"] and not allow_missing:
-            return M.JSONResponse(status_code=409, content={
-                "error": "missing_slots", "missing": pl["missing"]})
+    """사진만 환자 폴더에 원자적으로 쓴다. 덱은 만들지도 고치지도 않는다."""
+    with M._hold(_fast(sid).id) as s:
+        return _commit(s, req, allow_missing)
 
-        try:
-            with M.S.Transaction(dest) as tx:
-                for e in pl["files"]:
-                    photo = M._photo(s, e["pid"])
-                    if e["kind"] == "extra_work":
-                        # 추가 작업용 — 본편과 같은 길로 굽고 반전도 사진의 값을 따른다.
-                        # 창은 구내 정면과 같은 `_extra_window`.
-                        baked, _wh = M._bake_window(photo, M._extra_window(s, photo),
-                                                    M._extra_editor(s, photo.id), photo.flip_v,
-                                                    s.tmp / f"bake_extra_{e['pid']}.jpg")
-                        tx.stage_file(baked or photo.path, e["file"])
-                    elif e["extra"]:
-                        # 같은 자리의 추가 촬영본은 편집값이 없다 — 본편과 같이
-                        # 원본 그대로 간다.
-                        tx.stage_file(photo.path, e["file"])
-                    else:
-                        win = FACE_WINDOW if e["slot"] == "FACE" else s.slot_windows[e["slot"]]
-                        baked, _wh = M._bake_window(photo, win, photo.editor, photo.flip_v,
-                                                    s.tmp / f"bake_{e['pid']}.jpg")
-                        # 굽지 못하면 원본으로 물러난다 — 저장 자체가 실패하는 것보다 낫다.
-                        tx.stage_file(baked or photo.path, e["file"])
-                    if e["raw"]:
-                        tx.stage_file(photo.path, e["raw"])
-                moved = tx.commit()
-        except Exception as e:                                        # noqa: BLE001
-            _audit({"event": "commit_failed", "fast": True,
-                    "error": f"{type(e).__name__}: {e}"[:300]})
-            raise HTTPException(500, f"확정 실패(롤백됨): {e}")
 
-        global _LAST_SAVED
-        _LAST_SAVED = dest            # 저장이 끝나면 세션이 사라진다 — 자리만 남겨 둔다
-        _audit({"event": "commit", "fast": True, "visit": s.visit,
-                "patient": dest.name, "folder_mode": _folder_mode(s),
-                "files": [q.relative_to(dest).as_posix() for q in moved],
-                "slots": {k: M._photo(s, v).label for k, v in s.slots.items()},
-                # 추가 작업용은 슬라이드에 없어 파일명으로만 추적된다 — 본편처럼 남긴다
-                "extras": [e["file"] for e in pl["extras"]]})
-        out = {"ok": True, "patient_dir": str(dest), "visit": s.visit,
-               "folder_mode": _folder_mode(s),
-               "files": [q.relative_to(dest).as_posix() for q in moved]}
-        M.discard_session(s)
-        return out
+def _commit(s, req: CommitReq, allow_missing: bool):
+    pl = _build_plan(s, set(req.overwrite))
+    dest = _dest(s)
+    if pl["missing"] and not allow_missing:
+        return M.JSONResponse(status_code=409, content={
+            "error": "missing_slots", "missing": pl["missing"]})
+
+    try:
+        with M.S.Transaction(dest) as tx:
+            for e in pl["files"]:
+                photo = M._photo(s, e["pid"])
+                if e["kind"] == "extra_work":
+                    # 추가 작업용 — 본편과 같은 길로 굽고 반전도 사진의 값을 따른다.
+                    # 창은 구내 정면과 같은 `_extra_window`.
+                    baked, _wh = M._bake_window(photo, M._extra_window(s, photo),
+                                                M._extra_editor(s, photo.id), photo.flip_v,
+                                                s.tmp / f"bake_extra_{e['pid']}.jpg")
+                    tx.stage_file(baked or photo.path, e["file"])
+                elif e["extra"]:
+                    # 같은 자리의 추가 촬영본은 편집값이 없다 — 본편과 같이
+                    # 원본 그대로 간다.
+                    tx.stage_file(photo.path, e["file"])
+                else:
+                    win = FACE_WINDOW if e["slot"] == "FACE" else s.slot_windows[e["slot"]]
+                    baked, _wh = M._bake_window(photo, win, photo.editor, photo.flip_v,
+                                                s.tmp / f"bake_{e['pid']}.jpg")
+                    # 굽지 못하면 원본으로 물러난다 — 저장 자체가 실패하는 것보다 낫다.
+                    tx.stage_file(baked or photo.path, e["file"])
+                if e["raw"]:
+                    tx.stage_file(photo.path, e["raw"])
+            moved = tx.commit()
+    except Exception as e:                                        # noqa: BLE001
+        _audit({"event": "commit_failed", "fast": True,
+                "error": f"{type(e).__name__}: {e}"[:300]})
+        raise HTTPException(500, f"확정 실패(롤백됨): {e}")
+
+    global _LAST_SAVED
+    _LAST_SAVED = dest            # 저장이 끝나면 세션이 사라진다 — 자리만 남겨 둔다
+    _audit({"event": "commit", "fast": True, "visit": s.visit,
+            "patient": dest.name, "folder_mode": _folder_mode(s),
+            "files": [q.relative_to(dest).as_posix() for q in moved],
+            "slots": {k: M._photo(s, v).label for k, v in s.slots.items()},
+            # 추가 작업용은 슬라이드에 없어 파일명으로만 추적된다 — 본편처럼 남긴다
+            "extras": [e["file"] for e in pl["extras"]]})
+    out = {"ok": True, "patient_dir": str(dest), "visit": s.visit,
+           "folder_mode": _folder_mode(s),
+           "files": [q.relative_to(dest).as_posix() for q in moved]}
+    M.discard_session(s)
+    return out
 
 
 # ── 앱에 붙이기 ───────────────────────────────────────────────────────────────

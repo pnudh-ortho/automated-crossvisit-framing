@@ -38,6 +38,14 @@ def copy_original(src: str | Path, dst: str | Path) -> Path:
 
 
 # ── 원자적 확정 ───────────────────────────────────────────────────────────────
+def _keep_copy(src: Path, dst: Path) -> None:
+    """덮어쓰기 전에 있던 파일을 붙들어 둔다. 하드링크면 복사가 없고 원래 이름도 그대로다."""
+    try:
+        os.link(str(src), str(dst))
+    except OSError:                          # 공유 폴더 · 외장 드라이브는 하드링크를 못 만들기도 한다
+        shutil.copy2(str(src), str(dst))
+
+
 class Transaction:
     """
     확정 전 모든 결과를 임시 staging 폴더에 모았다가, commit() 시 대상 환자
@@ -58,6 +66,7 @@ class Transaction:
         self._staged: list[tuple[Path, str]] = []  # (staged_path, final_name)
         self._tmp: Path | None = None
         self._committed = False
+        self._lost = False
 
     def __enter__(self) -> "Transaction":
         parent = self.patient_dir.parent
@@ -90,29 +99,39 @@ class Transaction:
     def commit(self) -> list[Path]:
         """staging 파일들을 환자 폴더로 이동(명시적 확정)."""
         self.patient_dir.mkdir(parents=True, exist_ok=True)
-        moved: list[Path] = []
+        undo: list[tuple[Path, Path | None]] = []      # (놓은 자리, 거기 있던 파일의 사본)
         try:
-            for staged, final_name in self._staged:
+            for i, (staged, final_name) in enumerate(self._staged):
                 target = self.patient_dir / final_name
-                if target.exists() and not self.overwrite:
-                    raise FileExistsError(f"이미 존재: {target}")
+                old = None
+                if target.exists():
+                    if not self.overwrite:
+                        raise FileExistsError(f"이미 존재: {target}")
+                    old = self._tmp / ".old" / str(i)
+                    old.parent.mkdir(exist_ok=True)
+                    _keep_copy(target, old)
                 target.parent.mkdir(parents=True, exist_ok=True)
                 os.replace(str(staged), str(target))  # 같은 FS면 원자적 rename
-                moved.append(target)
+                undo.append((target, old))
             self._committed = True
-            return moved
-        except Exception:
-            # 부분 이동 롤백: 방금 옮긴 것들 제거
-            for m in moved:
+            return [t for t, _old in undo]
+        except BaseException:
+            # 부분 이동 롤백 — 새로 생긴 것은 지우고, **덮어쓴 것은 있던 파일로 되돌린다.**
+            # 지우기만 하면 같은 차수를 다시 저장하다 실패했을 때 환자 사진이 사라진다.
+            for target, old in reversed(undo):
                 try:
-                    m.unlink()
+                    if old is None:
+                        target.unlink()
+                    else:
+                        os.replace(str(old), str(target))
                 except OSError:
-                    pass
+                    if old is not None:
+                        self._lost = True    # 되돌리지 못했다 — 사본이 든 임시 폴더를 남긴다
             raise
 
     def __exit__(self, exc_type, exc, tb):
         # 임시 폴더 정리(성공/실패 무관)
-        if self._tmp and self._tmp.exists():
+        if self._tmp and self._tmp.exists() and not self._lost:
             shutil.rmtree(self._tmp, ignore_errors=True)
         return False
 

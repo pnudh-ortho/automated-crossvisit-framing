@@ -81,6 +81,18 @@ def _imread(path) -> np.ndarray | None:
         return None
 
 
+def _patient_path(folder: str, what: str = "환자 폴더") -> Path:
+    """화면이 보낸 폴더 이름 → 실제 경로. 저장 위치 **안의** 폴더가 아니면 404.
+
+    글자 앞부분만 비교하면 `../초진_백업/…` 처럼 이름이 이어지는 **옆 폴더**가 통과한다.
+    """
+    root = ROOT.resolve()
+    d = (root / (folder or "")).resolve()
+    if root not in d.parents or not d.is_dir():
+        raise HTTPException(404, f"{what}를 찾을 수 없습니다: {folder}")
+    return d
+
+
 def _windows_json(windows: dict[str, WindowCm]) -> dict:
     return {k: {"x": v.x, "y": v.y, "w": v.w, "h": v.h} for k, v in windows.items()}
 
@@ -962,12 +974,9 @@ def _letterbox_color() -> str:
     화면 캔버스·저장되는 JPG·PPT 배경판이 **같은 값**을 봐야 한다. 셋이 갈리면
     검수 화면에서 본 모습과 결과물이 달라진다. 설정이 없으면 config 기본값.
     """
-    try:
-        v = json.loads(SETTINGS_FILE.read_text(encoding="utf-8")).get("letterbox_color")
-        if isinstance(v, str) and re.fullmatch(r"[0-9A-Fa-f]{6}", v):
-            return v.upper()
-    except Exception:                                   # noqa: BLE001
-        pass
+    v = _setting("letterbox_color")
+    if isinstance(v, str) and re.fullmatch(r"[0-9A-Fa-f]{6}", v):
+        return v.upper()
     return cfg.geometry.letterbox_color
 
 
@@ -1035,17 +1044,14 @@ def _prune_ppt_choice() -> None:
     경로가 그대로 남아 표가 자라기만 했다. 옛 형식(폴더 이름만)은 등록된 저장
     위치 어디에도 그 이름이 없을 때만 지운다.
     """
-    try:
-        d = json.loads(SETTINGS_FILE.read_text(encoding="utf-8"))
-    except Exception:                                   # noqa: BLE001
-        return
+    d = _read_settings()                 # 살피는 동안은 잠그지 않는다 — 안 붙은 공유 폴더는 답이 느리다
     choice = d.get("ppt_choice")
     if not isinstance(choice, dict) or not choice:
         return
     roots = [Path(p) for p in [*(d.get("roots") or []), d.get("root") or ""] if p]
     live_roots = [r for r in roots if r.is_dir()]
-    keep = {}
-    for k, v in choice.items():
+    dead = set()
+    for k in choice:
         p = Path(k)
         if p.is_absolute():
             # **닿는** 저장 위치 아래인데 폴더가 없을 때만 지운다. 안 꽂힌 외장 드라이브
@@ -1060,14 +1066,14 @@ def _prune_ppt_choice() -> None:
                 alive = True            # 루트째 안 보인다 — 드라이브를 꽂으면 다시 쓰인다
         else:
             alive = any((r / k).is_dir() for r in live_roots) or not live_roots
-        if alive:
-            keep[k] = v
-    if len(keep) == len(choice):
+        if not alive:
+            dead.add(k)
+    if not dead:
         return
-    d["ppt_choice"] = keep
     try:
-        SETTINGS_FILE.write_text(json.dumps(d, ensure_ascii=False, indent=2), encoding="utf-8")
-        print(f"[설정] 사라진 폴더의 PPT 선택 {len(choice) - len(keep)}건을 정리했습니다.")
+        with _edit_settings() as d:
+            d["ppt_choice"] = {k: v for k, v in (d.get("ppt_choice") or {}).items() if k not in dead}
+        print(f"[설정] 사라진 폴더의 PPT 선택 {len(dead)}건을 정리했습니다.")
     except OSError:
         pass
 
@@ -1220,12 +1226,51 @@ def _patient_ppts(d: Path, ortho_id: str = "") -> list[Path]:
 LEGACY_SETTINGS = Path.home() / "ortho-webapp" / "settings.json"
 
 
+_SETTINGS_LOCK = threading.RLock()
+
+
+def _read_settings(path: Path | None = None) -> dict:
+    """settings.json 전체. 파일이 없거나 깨졌으면 {}."""
+    with _SETTINGS_LOCK:                 # 쓰는 도중의 반쪽 파일을 읽지 않는다
+        try:
+            d = json.loads((path or SETTINGS_FILE).read_text(encoding="utf-8"))
+            return d if isinstance(d, dict) else {}
+        except Exception:                               # noqa: BLE001
+            return {}
+
+
 def _setting(key: str, default=None):
     """settings.json 의 값 하나. 파일이 없거나 깨졌으면 기본값."""
-    try:
-        return json.loads(SETTINGS_FILE.read_text(encoding="utf-8")).get(key, default)
-    except Exception:                                   # noqa: BLE001
-        return default
+    return _read_settings().get(key, default)
+
+
+def _setting_in(key: str, allowed: tuple, default: str) -> str:
+    """정해진 낱말 가운데 하나인 설정. 다른 값이 적혀 있으면 기본값."""
+    v = _setting(key)
+    return v if v in allowed else default
+
+
+@contextlib.contextmanager
+def _edit_settings():
+    """settings.json 을 읽고 → 고치고 → 쓴다. **쓰는 길은 이것 하나뿐이다.**
+
+    **경로를 한 번만 붙잡는다.** SETTINGS_FILE 은 모듈 전역이라 읽을 때와 쓸 때
+    각각 다시 참조하면, 그 사이에 값이 바뀌었을 때 *A 에서 읽어 B 에 쓰는* 일이
+    생긴다. 실제로 테스트가 이 전역을 임시 경로로 바꿔치기하는 동안 기동
+    스레드가 저장을 돌아, 빈 dict 를 진짜 설정 파일에 덮어써 저장 위치와 이름
+    양식이 통째로 날아갔다. 두 요청이 함께 고쳐도 서로를 지우지 않게 잠근다.
+
+    본문이 예외를 내거나 바뀐 것이 없으면 쓰지 않는다. 쓰기 실패(OSError)는 부르는
+    쪽이 정한다.
+    """
+    with _SETTINGS_LOCK:
+        path = SETTINGS_FILE
+        d = _read_settings(path)
+        before = json.dumps(d, sort_keys=True)
+        yield d
+        if json.dumps(d, sort_keys=True) != before:
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(json.dumps(d, ensure_ascii=False, indent=2), encoding="utf-8")
 
 
 def _save_setting(key: str, value) -> None:
@@ -1234,23 +1279,9 @@ def _save_setting(key: str, value) -> None:
     예전에 저장 위치를 통째 덮어써서 이름 양식·개인화가 전부 날아간 적이 있다.
     읽고, 고칠 항목만 바꾸고, 다시 쓴다.
     """
-    # **경로를 한 번만 붙잡는다.** SETTINGS_FILE 은 모듈 전역이라 읽을 때와 쓸 때
-    # 각각 다시 참조되는데, 그 사이에 값이 바뀌면 *A 에서 읽어 B 에 쓰는* 일이
-    # 생긴다. 실제로 테스트가 이 전역을 임시 경로로 바꿔치기하는 동안 기동
-    # 스레드가 저장을 돌아, 빈 dict 를 진짜 설정 파일에 덮어써 저장 위치와 이름
-    # 양식이 통째로 날아갔다.
-    path = SETTINGS_FILE
     try:
-        d = json.loads(path.read_text(encoding="utf-8"))
-        if not isinstance(d, dict):
-            d = {}
-    except Exception:                                   # noqa: BLE001
-        d = {}
-    d[key] = value
-    try:
-        path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text(json.dumps(d, ensure_ascii=False, indent=2),
-                        encoding="utf-8")
+        with _edit_settings() as d:
+            d[key] = value
     except OSError:
         pass
 
@@ -1262,11 +1293,7 @@ def _months_unit() -> str:
     **`settings.json`(설치본 공용)** 에 둔다 — 브라우저마다 다르면 한 환자 PPT 안에서
     표기가 섞인다.
     """
-    try:
-        v = json.loads(SETTINGS_FILE.read_text(encoding="utf-8")).get("months_unit")
-        return v if v in ("int", "half") else "int"
-    except Exception:                                   # noqa: BLE001
-        return "int"
+    return _setting_in("months_unit", ("int", "half"), "int")
 
 
 def _raw_dir() -> str:
@@ -1284,10 +1311,7 @@ def _raw_dir() -> str:
     그 값이 남아 있으면 켜져 있던 쪽을 차수 폴더로 읽는다 — 새 버전을 얹었다고
     원본이 갑자기 사라지거나 생기면 안 된다.
     """
-    try:
-        d = json.loads(SETTINGS_FILE.read_text(encoding="utf-8"))
-    except Exception:                                   # noqa: BLE001
-        return "none"
+    d = _read_settings()
     v = d.get("raw_dir")
     if v in ("none", "visit", "flat"):
         return v
@@ -1333,19 +1357,12 @@ def _photo_dir() -> str:
     **다음 확정부터** 적용된다 — 이미 저장한 사진은 옮기지 않는다. 어차피 이
     프로그램은 사진을 읽어 차수를 세지 않는다(차수는 PPT 라벨이 진실이다).
     """
-    try:
-        v = json.loads(SETTINGS_FILE.read_text(encoding="utf-8")).get("photo_dir")
-        return v if v in ("visit", "flat") else "visit"
-    except Exception:                                   # noqa: BLE001
-        return "visit"
+    return _setting_in("photo_dir", ("visit", "flat"), "visit")
 
 
 def _saved_roots() -> list[str]:
     """등록해 둔 저장 위치들. 현재 위치가 목록에 없으면 앞에 끼워 돌려준다."""
-    try:
-        d = json.loads(SETTINGS_FILE.read_text(encoding="utf-8"))
-    except Exception:                                   # noqa: BLE001
-        d = {}
+    d = _read_settings()
     out: list[str] = []
     for p in [*(d.get("roots") or []), d.get("root") or ""]:
         if isinstance(p, str) and p and p not in out:
@@ -1355,18 +1372,9 @@ def _saved_roots() -> list[str]:
 
 def _write_roots(paths: list[str], current: str) -> None:
     """목록과 현재 위치를 저장한다. 다른 설정은 건드리지 않는다."""
-    path = SETTINGS_FILE                  # 읽은 그 파일에만 쓴다(_save_setting 주석)
-    try:
-        d = json.loads(path.read_text(encoding="utf-8"))
-        if not isinstance(d, dict):
-            d = {}
-    except Exception:                                   # noqa: BLE001
-        d = {}
-    d["roots"] = [p for p in paths if p]
-    d["root"] = current
-    path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(json.dumps(d, ensure_ascii=False, indent=2),
-                    encoding="utf-8")
+    with _edit_settings() as d:
+        d["roots"] = [p for p in paths if p]
+        d["root"] = current
 
 
 def _switch_root(p: Path) -> None:
@@ -1416,10 +1424,7 @@ def _saved_root_str() -> str:
     잠깐 사라질 뿐 잘못된 설정이 아니다. "아직 안 골랐다" 와 "골라 뒀는데 지금
     닿지 않는다" 를 가르려면 존재 여부를 빼고 읽는 길이 하나 필요하다.
     """
-    try:
-        return json.loads(SETTINGS_FILE.read_text(encoding="utf-8")).get("root") or ""
-    except Exception:                                   # noqa: BLE001
-        return ""
+    return _setting("root") or ""
 
 
 def _saved_root() -> Path | None:
@@ -1437,7 +1442,7 @@ def _saved_root() -> Path | None:
         except Exception:                              # noqa: BLE001
             pass
     try:
-        p = json.loads(SETTINGS_FILE.read_text(encoding="utf-8")).get("root")
+        p = _setting("root")
         return Path(p).expanduser().resolve() if p and Path(p).expanduser().is_dir() else None
     except Exception:
         return None
@@ -1509,6 +1514,15 @@ class Session:
         self.tmp = SESS_ROOT / self.id
         self.tmp.mkdir(parents=True, exist_ok=True)
         self.touched = time.time()   # 마지막 요청 시각 — 청소 기준
+        # 도는 중인 정합 · 확정 저장 수와, 그 사이 온 "닫아 달라" (_hold · discard_session)
+        self.busy_ops = 0
+        self.opened = time.time()                         # 이 작업을 연 때 (_SAVED 와 견준다)
+        self.close_requested = False
+        # 재진: 이전 덱에서 읽어 이어 쓰는 것 — 라벨 지문 · 글꼴 · 상자 통째 복사본
+        self.label_fp = self.label_style = self.status_style = None
+        self.inherit_sp: dict = {}
+        self.insert_after: int | None = None              # 사람이 고른 삽입 자리(n 번 장 뒤)
+        self.preview_n = 0                                # PPT 로 미리 보기를 누른 횟수
 
         self.photos: list[Photo] = []
         # 상자 = 순서 있는 목록. 0번이 대표(슬라이드에 들어가고 (1)~(5) 이름을 받음).
@@ -1631,14 +1645,40 @@ def get_session(sid) -> Session:
 
 
 # ── 임시 폴더 청소 ────────────────────────────────────────────────────────────
+_SESS_LOCK = threading.Lock()
+
+
 def discard_session(s: "Session") -> None:
-    """세션을 버리고 임시 업로드도 함께 지운다.
+    """세션을 버리고 임시 업로드도 함께 지운다 — **세션을 끝내는 길은 이것 하나다.**
 
     확정을 마친 세션에도 쓴다 — 그때는 원본이 이미 환자 폴더로 복사된 뒤라
     임시본을 남길 이유가 없다.
+
+    정합·확정 저장이 도는 중이면 표시만 남기고, 마지막 작업이 끝날 때 `_hold` 가
+    지운다. 확정을 누르고 바로 탭을 닫거나 다른 창에서 "버리고 업데이트" · 저장 위치
+    바꾸기를 해도, 사진을 복사하던 저장이 중간에 끊기지 않는다.
     """
-    SESSIONS.pop(s.id, None)
+    with _SESS_LOCK:                 # 검사와 등록부에서 빼기를 한 번에 — 사이에 저장이 끼어들 틈이 없다
+        if s.busy_ops:
+            s.close_requested = True
+            return
+        SESSIONS.pop(s.id, None)
     shutil.rmtree(s.tmp, ignore_errors=True)
+
+
+@contextlib.contextmanager
+def _hold(sid: str):
+    """무거운 작업(정합 · 확정 저장) 동안 세션을 붙잡는다. 이미 닫혔으면 410."""
+    with _SESS_LOCK:
+        s = get_session(sid)
+        s.busy_ops += 1
+    try:
+        yield s
+    finally:
+        with _SESS_LOCK:
+            s.busy_ops -= 1
+        if s.close_requested:
+            discard_session(s)       # 다른 작업이 아직 돌면 여기서 다시 미뤄진다
 
 
 # ── 열린 창 ↔ 세션 ───────────────────────────────────────────────────────────
@@ -1649,57 +1689,12 @@ def discard_session(s: "Session") -> None:
 # 모든 요청이 갱신하는 `touched` 그대로다 — 살아 있는지 짐작하지 않는다.
 
 
-@contextlib.contextmanager
-def _hold(sid: str):
-    """무거운 작업(정합 · 확정 저장) 동안 세션을 붙잡는다.
-
-    탭을 닫는 순간(확정 저장을 누르고 바로 닫는 경우 등) 닫힘 신호가 와도 임시 폴더를
-    지우면 저장이 사진을 복사하다 끊긴다. 그래서 작업 중이면 "닫아 달라"는 표시만 남기고,
-    마지막 작업이 끝날 때 지운다. 확정 저장은 끝에 스스로 세션을 버리므로 그 뒤엔 할 일이 없다.
-    """
-    # 요청은 여러 스레드에서 동시에 돈다 — 셈과 "아직 등록부에 있나" 를 한 잠금 안에서 본다.
-    # 닫기가 먼저 등록부에서 뺐으면 붙잡지 않는다(본문의 get_session 이 410 으로 멈춘다).
-    with _HOLD_LOCK:
-        s = SESSIONS.get(sid)
-        if s is not None:
-            s.busy_ops = getattr(s, "busy_ops", 0) + 1
-    try:
-        yield
-    finally:
-        if s is not None:
-            with _HOLD_LOCK:
-                s.busy_ops -= 1
-                drop = s.busy_ops <= 0 and getattr(s, "close_requested", False) and SESSIONS.get(s.id) is s
-                if drop:
-                    SESSIONS.pop(s.id, None)
-            if drop:
-                shutil.rmtree(s.tmp, ignore_errors=True)
-
-
-_HOLD_LOCK = threading.Lock()
-
-
-def close_or_defer(s: "Session") -> bool:
-    """세션을 닫는다 — 정합·확정 저장이 도는 중이면 끝난 뒤로 미룬다. 지금 지웠으면 True.
-
-    사람이 요청한 닫기(탭 닫힘 · "버리고 업데이트")는 모두 여기를 지난다. 돌고 있는 저장을
-    끊으면 사진이 반쯤 옮겨진다.
-    """
-    with _HOLD_LOCK:                     # 검사와 등록부에서 빼기를 한 번에 — 사이에 저장이 끼어들 틈이 없다
-        if getattr(s, "busy_ops", 0) > 0:
-            s.close_requested = True
-            return False
-        SESSIONS.pop(s.id, None)
-    shutil.rmtree(s.tmp, ignore_errors=True)
-    return True
-
-
 @app.post("/api/session/{sid}/close")
 def session_close(sid: str):
     """탭이 닫힐 때(sendBeacon). 이미 없으면 조용히 넘어간다. 작업 중이면 끝난 뒤에 지운다."""
     s = SESSIONS.get(sid)
     if s:
-        close_or_defer(s)
+        discard_session(s)
     return {"ok": True}
 
 
@@ -2039,27 +2034,6 @@ def pick_folder(start: str = ""):
         return {"ok": False, "detail": f"{type(e).__name__}"}
 
 
-@app.get("/api/browse")
-def browse(path: str = ""):
-    root = ROOT
-    base = (root / path).resolve() if path else root
-    if not str(base).startswith(str(root.resolve())):
-        raise HTTPException(400, "루트 밖 접근 불가")
-    if not base.exists():
-        raise HTTPException(404, "경로 없음")
-    dirs, ppts = [], []
-    for p in sorted(base.iterdir()):
-        rel = str(p.relative_to(root))
-        if p.is_dir() and not p.name.startswith("_"):
-            dirs.append({"name": p.name, "path": rel})
-        elif p.suffix.lower() == ".pptx":
-            ppts.append({"name": p.name, "path": rel})
-    parent = str(base.parent.relative_to(root)) if base != root else None
-    return {"cwd": str(base.relative_to(root)) or ".", "parent": parent,
-            "dirs": dirs, "ppts": ppts}
-
-
-# ── 세션 생성: 초진 ───────────────────────────────────────────────────────────
 @app.post("/api/session/first")
 def session_first(req: FirstReq):
     try:
@@ -2084,7 +2058,7 @@ def session_first(req: FirstReq):
 def session_revisit(req: RevisitReq):
     root = ROOT
     ppt_path = (root / req.ppt_path).resolve()
-    if not str(ppt_path).startswith(str(root.resolve())) or not ppt_path.exists():
+    if root.resolve() not in ppt_path.parents or not ppt_path.exists():
         raise HTTPException(400, "PPT 경로 오류")
     try:
         ids = _parse_ppt_name(ppt_path.name)
@@ -2335,9 +2309,7 @@ def patient_one(folder: str):
     순간은 사람이 그 환자를 열었을 때 하나뿐이므로, 비용도 그때 낸다.
     한 번 읽은 덱은 (경로, 수정시각)으로 캐시되어 목록에도 그대로 실린다.
     """
-    d = (ROOT / folder).resolve()
-    if not str(d).startswith(str(ROOT.resolve())) or not d.is_dir():
-        raise HTTPException(404, f"폴더를 찾을 수 없습니다: {folder}")
+    d = _patient_path(folder, "폴더")
     rec = _scan_patient(d, deep=True)
     if rec is None:
         raise HTTPException(400, f"등록된 이름 형식과 맞지 않는 폴더입니다: {d.name}")
@@ -2367,10 +2339,7 @@ def _pv_jpeg(bgr: np.ndarray) -> str:
 @app.get("/api/ppt_preview")
 def ppt_preview(folder: str):
     """첫 차수 십자 5장 + 얼굴 2장을 PPT에서 복원해 데이터 URI로 준다."""
-    root = ROOT.resolve()
-    d = (root / folder).resolve()
-    if not str(d).startswith(str(root)) or not d.is_dir():
-        raise HTTPException(404, "환자 폴더가 없습니다")
+    d = _patient_path(folder)
     try:
         ids = _parse_folder(d.name,
                             hospital_digits=cfg.identifiers.hospital_id.digits,
@@ -2597,9 +2566,7 @@ def folder_contents(folder: str):
     파일 이름·종류·크기만 나열한다. 차수 이력은 PPT 라벨이 진실이라 여기서
     사진 파일명을 해석하지 않는다.
     """
-    d = (ROOT / folder).resolve()
-    if not str(d).startswith(str(ROOT)) or not d.is_dir():
-        raise HTTPException(404, f"폴더를 찾을 수 없습니다: {folder}")
+    d = _patient_path(folder, "폴더")
     try:
         ids = _parse_folder(
             d.name,
@@ -2640,10 +2607,7 @@ def folder_pick_ppt(req: PptPickReq):
     어긋나면 되돌릴 길이 있어야 한다 — 잘못 기억된 채로 두면 이후 모든 차수가
     엉뚱한 덱으로 가고, 한 환자의 기록이 둘로 갈린다.
     """
-    root = ROOT.resolve()
-    d = (root / req.folder).resolve()
-    if not str(d).startswith(str(root)) or not d.is_dir():
-        raise HTTPException(404, f"환자 폴더를 찾을 수 없습니다: {req.folder}")
+    d = _patient_path(req.folder)
     p = (d / req.ppt).resolve()
     if d not in p.parents or p.suffix.lower() != ".pptx" or not p.is_file():
         raise HTTPException(400, "그 폴더 안의 .pptx 파일이어야 합니다")
@@ -2664,20 +2628,13 @@ def _move_ppt_choice(old: str, new: str) -> None:
     차수가 엉뚱한 덱으로 갈 수 있다.
     """
     try:
-        d = json.loads(SETTINGS_FILE.read_text(encoding="utf-8"))
-    except Exception:                                   # noqa: BLE001
-        return
-    choice = d.get("ppt_choice")
-    if not isinstance(choice, dict):
-        return
-    got = choice.pop(N.nfc(old), None) or choice.pop(N.nfc(Path(old).name), None)
-    if got is None:
-        return
-    choice[N.nfc(new)] = got
-    d["ppt_choice"] = choice
-    try:
-        SETTINGS_FILE.write_text(json.dumps(d, ensure_ascii=False, indent=2),
-                                 encoding="utf-8")
+        with _edit_settings() as d:
+            choice = d.get("ppt_choice")
+            if not isinstance(choice, dict):
+                return
+            got = choice.pop(N.nfc(old), None) or choice.pop(N.nfc(Path(old).name), None)
+            if got is not None:
+                choice[N.nfc(new)] = got
     except OSError:
         pass
 
@@ -2693,9 +2650,7 @@ def folder_rename(req: FolderRenameReq):
     직후 그 이름으로 다시 읽는다.
     """
     root = ROOT.resolve()
-    src = (root / req.folder).resolve()
-    if not str(src).startswith(str(root)) or not src.is_dir():
-        raise HTTPException(404, f"환자 폴더를 찾을 수 없습니다: {req.folder}")
+    src = _patient_path(req.folder)
 
     name = (req.name or "").strip().strip(".")
     if not name:
@@ -2759,9 +2714,7 @@ def session_open(req: OpenReq):
                name_regex=cfg.identifiers.name.allow_regex)
 
     if req.folder:
-        d = (root / req.folder).resolve()
-        if not str(d).startswith(str(root.resolve())) or not d.is_dir():
-            raise HTTPException(404, f"환자 폴더를 찾을 수 없습니다: {req.folder}")
+        d = _patient_path(req.folder)
         try:
             ids = _parse_folder(d.name, label="폴더명", **dig)
         except N.NamingError as e:
@@ -3000,14 +2953,15 @@ def _shot_order_key(p: "Photo", idx: int) -> tuple:
 
 
 async def _stage_photos(s: "Session", files: list[UploadFile],
-                        pool: str = "cur") -> list[Photo]:
+                        pool: str = "cur") -> tuple[list[Photo], list[str]]:
     """세션 임시폴더에 저장만 한다. 분류는 하지 않는다.
 
     `pool` 은 Fastest Lap 의 두 드롭존을 가른다 — 'cur'(오늘) | 'ref'(정합용 기준).
-    본편은 언제나 'cur' 이다.
+    본편은 언제나 'cur' 이다. 반환: (담은 사진, 열지 못해 뺀 파일 이름) — 뺀 것을 말하지
+    않으면 사진이 빠진 줄 모르고 확정한다.
     """
     from PIL import Image as _Im, ImageOps as _Ops
-    staged = []
+    staged, skipped = [], []
     for uf in files:
         data = await uf.read()
         try:
@@ -3032,7 +2986,8 @@ async def _stage_photos(s: "Session", files: list[UploadFile],
                                               exif=fixed.getexif().tobytes())
                     pw, ph = fixed.size
         except Exception:
-            continue                                # 이미지가 아니거나 깨진 파일
+            skipped.append(uf.filename or "이름 없는 파일")   # 이미지가 아니거나 깨진 파일
+            continue
         photo = Photo(pid, dst, pw, ph)
         photo.pool = pool
         photo.orig_name = uf.filename or dst.name
@@ -3052,14 +3007,14 @@ async def _stage_photos(s: "Session", files: list[UploadFile],
         pd = _photo_date(s)
         if pd:
             s.first_date = pd.strftime(cfg.ppt.info_date_format)
-    return staged
+    return staged, skipped
 
 
 @app.post("/api/photos/{sid}")
 async def add_photos(sid: str, files: list[UploadFile] = File(...)):
     s = get_session(sid)
-    staged = await _stage_photos(s, files)
-    return {"added": len(staged),
+    staged, skipped = await _stage_photos(s, files)
+    return {"added": len(staged), "skipped": skipped,
             "photos": [_photo_json(s, p) for p in s.photos]}
 
 
@@ -3140,9 +3095,8 @@ class RegisterReq(BaseModel):
 
 @app.post("/api/register/{sid}")
 def register_session(sid: str, req: RegisterReq = Body(default=RegisterReq())):
-    with _hold(sid):   # 닫힘 신호가 와도 이 작업이 끝날 때까지 세션을 지우지 않는다
-        """배정이 확정된 뒤 도는 무거운 단계. 화면은 슬롯을 하나씩 부르며 진행을 보인다."""
-        s = get_session(sid)
+    """배정이 확정된 뒤 도는 무거운 단계. 화면은 슬롯을 하나씩 부르며 진행을 보인다."""
+    with _hold(sid) as s:
         done = _frame(s, req.slots, force=req.force)
         return {"done": done, "photos": [_photo_json(s, p) for p in s.photos],
                 "review": _review_json(s)}
@@ -3307,7 +3261,7 @@ def _frame(s: "Session", slots: list[str] | None = None, *,
 @app.post("/api/upload/{sid}")
 async def upload(sid: str, files: list[UploadFile] = File(...)):
     s = get_session(sid)
-    staged = await _stage_photos(s, files)
+    staged, _skipped = await _stage_photos(s, files)
     _classify(s, staged)
     _frame(s)
     return {"photos": [_photo_json(s, p) for p in s.photos], "review": _review_json(s)}
@@ -3475,6 +3429,7 @@ def _put_extra(s, photo, at=None) -> None:
     """추가 작업용에 넣는다. `at` 은 그 목록 안의 자리(None 이면 맨 뒤)."""
     old = s.extra.index(photo.id) if photo.id in s.extra else None
     kept = s.extra_editors.get(photo.id)      # 같은 곳 안에서 순서만 바꾸는 경우
+    shape = s.extra_shape.get(photo.id)       # 구도는 그 창 모양 위에서 잡은 것이라 함께 지킨다
     _detach(s, photo.id)
     idx = len(s.extra) if at is None else max(0, min(int(at), len(s.extra) + 1))
     if old is not None and old < idx:
@@ -3483,6 +3438,8 @@ def _put_extra(s, photo, at=None) -> None:
     photo.slot = EXTRA_KEY
     if kept is not None:
         s.extra_editors[photo.id] = kept
+    if shape is not None:
+        s.extra_shape[photo.id] = shape
     # 반전은 들어올 때 상태 그대로 — `_sync_flip` 이 EXTRA 를 건드리지 않는다.
     _sync_flip(s, photo)
 
@@ -4608,65 +4565,78 @@ def _compose_deck(s, pl_plan: dict, tx, date_str: str, ppt_name: str) -> None:
 
 
 @app.post("/api/commit/{sid}")
-def commit(sid: str, allow_missing: bool = False):
-    with _hold(sid):   # 닫힘 신호가 와도 이 작업이 끝날 때까지 세션을 지우지 않는다
-        s = get_session(sid)
-        pl_plan = _build_plan(s)
-        missing = pl_plan["missing"]
-        if missing and not allow_missing:
-            return JSONResponse(status_code=409, content={"error": "missing_slots", "missing": missing})
+def commit(sid: str, allow_missing: bool = False, overwrite: bool = False):
+    with _hold(sid) as s:
+        return _commit(s, allow_missing, overwrite)
 
-        # PPT 에 기록되는 방문 날짜 — 확정을 누른 날이 아니라 사진을 찍은 날.
-        date_str = (_photo_date(s) or datetime.now()).strftime(cfg.ppt.info_date_format)
-        ppt_name = pl_plan["ppt"]
 
-        # PowerPoint 가 열어 둔 PPT 는 덮어쓸 수 없다 — 무거운 작업 전에 먼저 알린다.
-        # 보는 대상은 재진 덱이 아니라 **이번에 덮어쓸 그 파일**이다. 초진이라도 같은
-        # 이름의 덱이 이미 있고 열려 있을 수 있는데, 예전에는 그때만 검사를 건너뛰어
-        # 무거운 조립을 다 마친 뒤 이동 단계에서야 실패했다.
-        target_ppt = s.patient_dir / pl_plan["ppt"]
-        if target_ppt.exists():
-            try:
-                with open(target_ppt, "rb+"):
-                    pass
-            except PermissionError:
-                return JSONResponse(status_code=409, content={
-                    "error": "ppt_locked",
-                    "detail": "PPT가 다른 프로그램(PowerPoint)에서 열려 있습니다 — "
-                              "닫은 뒤 다시 확정해 주세요"})
+# (환자 폴더, 차수) → 이 서버가 마지막으로 확정한 때
+_SAVED: dict[tuple[Path, str], float] = {}
 
+
+def _commit(s: "Session", allow_missing: bool, overwrite: bool = False):
+    pl_plan = _build_plan(s)
+    missing = pl_plan["missing"]
+    if missing and not allow_missing:
+        return JSONResponse(status_code=409, content={"error": "missing_slots", "missing": missing})
+    # 같은 환자를 두 창에서 열면 둘 다 같은 차수다 — 나중 것이 앞 것을 말없이 덮지 않게 묻는다.
+    if not overwrite and _SAVED.get((s.patient_dir, s.visit), 0) > s.opened:
+        return JSONResponse(status_code=409, content={
+            "error": "saved_meanwhile",
+            "detail": f"이 작업을 연 뒤에 다른 창에서 같은 차수({s.visit})를 저장했습니다"})
+
+    # PPT 에 기록되는 방문 날짜 — 확정을 누른 날이 아니라 사진을 찍은 날.
+    date_str = (_photo_date(s) or datetime.now()).strftime(cfg.ppt.info_date_format)
+    ppt_name = pl_plan["ppt"]
+
+    # PowerPoint 가 열어 둔 PPT 는 덮어쓸 수 없다 — 무거운 작업 전에 먼저 알린다.
+    # 보는 대상은 재진 덱이 아니라 **이번에 덮어쓸 그 파일**이다. 초진이라도 같은
+    # 이름의 덱이 이미 있고 열려 있을 수 있는데, 예전에는 그때만 검사를 건너뛰어
+    # 무거운 조립을 다 마친 뒤 이동 단계에서야 실패했다.
+    target_ppt = s.patient_dir / pl_plan["ppt"]
+    if target_ppt.exists():
         try:
-            with S.Transaction(s.patient_dir) as tx:
-                _compose_deck(s, pl_plan, tx, date_str, ppt_name)
-                moved = tx.commit()
+            with open(target_ppt, "rb+"):
+                pass
+        except PermissionError:
+            return JSONResponse(status_code=409, content={
+                "error": "ppt_locked",
+                "detail": "PPT가 다른 프로그램(PowerPoint)에서 열려 있습니다 — "
+                          "닫은 뒤 다시 확정해 주세요"})
 
-            S.append_audit(LOG_FILE, {
-                "event": "commit", "mode": s.mode, "visit": s.visit,
-                "patient": s.patient_dir.name,
-                # 이름이 아니라 환자 폴더 기준 상대경로 — 원본은 raw/ 하위로 간다
-                "files": [p.relative_to(s.patient_dir).as_posix() for p in moved],
-                "slots": {k: _photo(s, v).label for k, v in s.slots.items()},
-                # 추가 작업용은 슬라이드에 없어 파일명으로만 추적된다 — 여기 남긴다
-                "extras": [e["file"] for e in pl_plan["extras"]],
-            })
-        except PermissionError as e:
-            S.append_audit(LOG_FILE,
-                           {"event": "commit_failed", "error": str(e)})
-            raise HTTPException(409, "PPT가 다른 프로그램(PowerPoint)에서 열려 있어 "
-                                     "저장하지 못했습니다(롤백됨) — 닫고 다시 확정해 "
-                                     "주세요")
-        except Exception as e:
-            S.append_audit(LOG_FILE,
-                           {"event": "commit_failed", "error": str(e)})
-            raise HTTPException(500, f"확정 실패(롤백됨): {e}")
+    try:
+        with S.Transaction(s.patient_dir) as tx:
+            _compose_deck(s, pl_plan, tx, date_str, ppt_name)
+            moved = tx.commit()
+        _SAVED[(s.patient_dir, s.visit)] = time.time()
 
-        # 다음에도 같은 덱으로 이어지도록 이번에 쓴 파일을 기억한다
-        _remember_ppt(str(s.patient_dir), ppt_name)
-        result = {"ok": True, "patient_dir": str(s.patient_dir),
-                  "ppt": ppt_name, "visit": s.visit,
-                  "files": [p.relative_to(s.patient_dir).as_posix() for p in moved]}
-        discard_session(s)   # 업로드 원본은 환자 폴더로 복사됐다 — 임시본을 남기지 않는다
-        return result
+        S.append_audit(LOG_FILE, {
+            "event": "commit", "mode": s.mode, "visit": s.visit,
+            "patient": s.patient_dir.name,
+            # 이름이 아니라 환자 폴더 기준 상대경로 — 원본은 raw/ 하위로 간다
+            "files": [p.relative_to(s.patient_dir).as_posix() for p in moved],
+            "slots": {k: _photo(s, v).label for k, v in s.slots.items()},
+            # 추가 작업용은 슬라이드에 없어 파일명으로만 추적된다 — 여기 남긴다
+            "extras": [e["file"] for e in pl_plan["extras"]],
+        })
+    except PermissionError as e:
+        S.append_audit(LOG_FILE,
+                       {"event": "commit_failed", "error": str(e)})
+        raise HTTPException(409, "PPT가 다른 프로그램(PowerPoint)에서 열려 있어 "
+                                 "저장하지 못했습니다(롤백됨) — 닫고 다시 확정해 "
+                                 "주세요")
+    except Exception as e:
+        S.append_audit(LOG_FILE,
+                       {"event": "commit_failed", "error": str(e)})
+        raise HTTPException(500, f"확정 실패(롤백됨): {e}")
+
+    # 다음에도 같은 덱으로 이어지도록 이번에 쓴 파일을 기억한다
+    _remember_ppt(str(s.patient_dir), ppt_name)
+    result = {"ok": True, "patient_dir": str(s.patient_dir),
+              "ppt": ppt_name, "visit": s.visit,
+              "files": [p.relative_to(s.patient_dir).as_posix() for p in moved]}
+    discard_session(s)   # 업로드 원본은 환자 폴더로 복사됐다 — 임시본을 남기지 않는다
+    return result
 
 
 def _revisit_insert_index(prs, scan: dict | None = None) -> int:
@@ -4709,11 +4679,7 @@ def _copy_shapes() -> str:
     기본은 "lines" 다. 정중선·교합평면 같은 기준선은 매 차수 같은 자리를 가리키므로
     따라오는 편이 맞고, 선은 글과 달리 옛 차수의 내용을 실어 나르지 않는다.
     """
-    try:
-        v = json.loads(SETTINGS_FILE.read_text(encoding="utf-8")).get("copy_shapes")
-        return v if v in ("none", "lines", "all") else "lines"
-    except Exception:                                   # noqa: BLE001
-        return "lines"
+    return _setting_in("copy_shapes", ("none", "lines", "all"), "lines")
 
 
 # 글을 물려받을 수 있는 자유 기입 상자 — 날짜/차수·기간 상자는 매 차수 새로 쓴다.
@@ -4876,7 +4842,7 @@ def update_apply(req: UpdateApplyReq = Body(default=UpdateApplyReq())):
     for sid in req.discard:
         s = SESSIONS.get(sid)
         if s:
-            close_or_defer(s)            # 다른 창에서 저장이 돌고 있으면 끊지 않는다 — 그 작업은 그대로 막는다
+            discard_session(s)           # 다른 창에서 저장이 돌고 있으면 끝난 뒤에 지워진다 — 그때까지는 막는다
     st = _safe_check()
     if not st.has_update:
         return {"ok": False, "detail": st.reason or "이미 최신입니다"}
@@ -5050,11 +5016,8 @@ class PrefsReq(BaseModel):
 
 
 def _saved_patterns(key: str = "folder_patterns") -> list[str]:
-    try:
-        d = json.loads(SETTINGS_FILE.read_text(encoding="utf-8"))
-        return [p for p in d.get(key, []) if isinstance(p, str) and p]
-    except Exception:                                   # noqa: BLE001
-        return []
+    got = _setting(key)
+    return [p for p in got if isinstance(p, str) and p] if isinstance(got, list) else []
 
 
 def _ppt_pattern() -> str:
@@ -5093,11 +5056,7 @@ _FMT_FP = {
 
 def _label_format() -> str:
     """새 PPT 라벨 표기 — "tight"(YY.MM.DD) 또는 "spaced"(YY. MM. DD.)."""
-    try:
-        v = json.loads(SETTINGS_FILE.read_text(encoding="utf-8")).get("label_format")
-        return v if v in _FMT_FP else "tight"
-    except Exception:                                   # noqa: BLE001
-        return "tight"
+    return _setting_in("label_format", tuple(_FMT_FP), "tight")
 
 
 def _render_label(date_str: str, visit: str, fp: dict | None = None,
@@ -5153,7 +5112,7 @@ def _remembered_ppt(folder: str) -> str:
     비교하면 방금 적어 둔 값도 못 찾는다. 넣을 때도 찾을 때도 조합형으로 맞춘다.
     """
     try:
-        d = json.loads(SETTINGS_FILE.read_text(encoding="utf-8")).get("ppt_choice") or {}
+        d = _setting("ppt_choice") or {}
         # 열쇠는 환자 폴더의 **전체 경로**다 — 저장 위치가 여럿이면 폴더 이름만으로는
         # 서로 다른 환자가 같은 열쇠를 쓴다. 옛 기록(이름만)은 읽어만 준다.
         return str(d.get(N.nfc(folder))
@@ -5164,23 +5123,11 @@ def _remembered_ppt(folder: str) -> str:
 
 def _remember_ppt(folder: str, rel: str) -> None:
     """확정한 뒤 그 파일을 기억해 둔다 — 다음에도 같은 덱으로 이어진다."""
-    path = SETTINGS_FILE                  # 읽은 그 파일에만 쓴다(_save_setting 주석)
-    try:
-        d = json.loads(path.read_text(encoding="utf-8"))
-    except Exception:                                   # noqa: BLE001
-        d = {}
     folder, rel = N.nfc(folder), N.nfc(rel)
-    choice = d.get("ppt_choice")
-    if not isinstance(choice, dict):
-        choice = {}
-    if choice.get(folder) == rel:
-        return
-    choice[folder] = rel
-    d["ppt_choice"] = choice
     try:
-        path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text(json.dumps(d, ensure_ascii=False, indent=2),
-                        encoding="utf-8")
+        with _edit_settings() as d:
+            choice = d.get("ppt_choice")
+            d["ppt_choice"] = {**(choice if isinstance(choice, dict) else {}), folder: rel}
     except OSError:
         pass
 
@@ -5278,8 +5225,7 @@ NOTE_SIZE_KEYS = (CD.NOTE_SOAP, CD.NOTE_LL, CD.NOTE_NEXT)
 
 def _note_sizes() -> dict:
     try:
-        d = json.loads(SETTINGS_FILE.read_text(encoding="utf-8"))
-        return {k: float(v) for k, v in (d.get("note_sizes") or {}).items()
+        return {k: float(v) for k, v in (_setting("note_sizes") or {}).items()
                 if k in NOTE_SIZE_KEYS}
     except Exception:                                   # noqa: BLE001
         return {}
@@ -5328,11 +5274,14 @@ def prefs_set(req: PrefsReq):
         raise HTTPException(400, "visit 또는 flat")
     if req.raw_dir is not None and req.raw_dir not in ("none", "visit", "flat"):
         raise HTTPException(400, "none, visit 또는 flat")
-    path = SETTINGS_FILE                  # 읽은 그 파일에만 쓴다(_save_setting 주석)
-    try:
-        d = json.loads(path.read_text(encoding="utf-8"))
-    except Exception:                                   # noqa: BLE001
-        d = {}
+    with _edit_settings() as d:
+        _apply_prefs(req, d)                   # 검증에 걸리면(400) 아무것도 쓰지 않는다
+    _apply_note_sizes()                        # 노트 글자 크기도 즉시 반영
+    return _prefs_json()
+
+
+def _apply_prefs(req: "PrefsReq", d: dict) -> None:
+    """보낸 항목만 설정 d 에 얹는다. 틀린 값은 400."""
     if req.months_unit is not None:
         d["months_unit"] = req.months_unit
     if req.save_raw is not None:                       # 스위치만 오는 옛 요청
@@ -5430,10 +5379,6 @@ def prefs_set(req: PrefsReq):
         if req.copy_shapes not in ("none", "lines", "all"):
             raise HTTPException(400, "none · lines · all 중 하나")
         d["copy_shapes"] = req.copy_shapes
-    path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(json.dumps(d, ensure_ascii=False, indent=2), encoding="utf-8")
-    _apply_note_sizes()                        # 노트 글자 크기도 즉시 반영
-    return _prefs_json()
 
 
 def _existing_ppt_names() -> list[str]:

@@ -181,7 +181,7 @@ function fitCanvas(cv, key){
 const boardEl = document.getElementById("board"), segEl = document.getElementById("seg");
 const slotCanvas = {};
 const ED = {slot:null, dx:0, dy:0, scale:1, angle:0, bright:0,
-            img:null, drag:false, lx:0, ly:0, timer:null, btimer:null};
+            img:null, drag:false, lx:0, ly:0};
 
 function drawBoard(){
   boardEl.innerHTML = ""; segEl.innerHTML = "";
@@ -400,7 +400,9 @@ async function pick(key){
   ED.dx = p.editor.dx; ED.dy = p.editor.dy; ED.scale = p.editor.scale; ED.angle = p.editor.angle;
   ED.flip_v = !!p.flip_v;
   ED.bright = +p.brightness || 0;
-  ED.img = await getImg(p.thumb);
+  const img = await getImg(p.thumb);
+  if(ED.slot !== key) return;             // 받는 사이 다른 자리로 옮겼다
+  ED.img = img;
   // 범위를 **먼저** 잡는다 — 아래 syncKnobs 가 이 범위로 값을 자른다.
   const box = canvasSize(key);
   setMoveRange(["ed-tx", "v-tx", "ed-ty", "v-ty"], box.w, box.h);
@@ -669,46 +671,65 @@ function afterBright(){
   syncKnobs(); renderEditor(); renderSlot(ED.slot); saveBright();
 }
 
-function saveBright(){
-  clearTimeout(ED.btimer);
-  el("ed-saved").textContent = "…";
-  ED.btimer = setTimeout(async () => {
-    const p = primaryOf(ED.slot); if(!p) return;
-    try{
-      await api("/api/brightness", {method:"POST",
-        headers:{"Content-Type":"application/json"},
-        body: JSON.stringify({session_id: SESSION.session_id,
-                              photo_id: p.id, value: ED.bright})});
-      el("ed-saved").textContent = "저장됨";
-    }catch(e){ el("ed-saved").textContent = "저장 실패"; }
-  }, 200);
+/* 늦춰 보내는 저장. 보낼 내용은 **부른 순간에** 굳히고 열쇠(자리·사진)마다 따로 기다린다 —
+   때가 됐을 때 "지금 고른 자리" 를 읽으면, 고치고 0.2초 안에 다른 자리로 옮겼을 때 앞자리
+   편집이 서버에 가지 않는다. 화면에는 고친 구도가 보이는데 PPT 에는 옛 구도가 남는다.
+   send 는 제 오류를 스스로 삼킨다. */
+const SAVES = new Map();
+function queueSave(key, ms, send){
+  clearTimeout(SAVES.get(key)?.timer);
+  const job = {};
+  job.run = () => {
+    clearTimeout(job.timer);
+    return job.done ||= send().finally(() => { if(SAVES.get(key) === job) SAVES.delete(key); });
+  };
+  job.timer = setTimeout(job.run, ms);
+  SAVES.set(key, job);
+}
+const flushSaves = () => Promise.all([...SAVES.values()].map(j => j.run()));
+function dropSaves(){ for(const j of SAVES.values()) clearTimeout(j.timer); SAVES.clear(); }
+
+/* 한 가지를 보내고 결과를 꼬리표에 적는다. 그 사이 다른 작업으로 넘어갔으면 null */
+async function sendSave(url, body, mark, say = e => "저장 실패"){
+  const sid = SESSION && SESSION.session_id;
+  if(sid !== body.session_id) return null;
+  try{
+    const r = await api(url, {method:"POST", headers:{"Content-Type":"application/json"}, body: JSON.stringify(body)});
+    if(!SESSION || SESSION.session_id !== sid) return null;
+    mark.textContent = "저장됨";
+    return r;
+  }catch(e){ mark.textContent = say(e); return null; }
 }
 
+function saveBrightOf(p, value, mark){
+  if(!p || !SESSION) return;
+  const body = {session_id: SESSION.session_id, photo_id: p.id, value};
+  mark.textContent = "…";
+  queueSave("bright:" + p.id, 200, () => sendSave("/api/brightness", body, mark));
+}
+const saveBright = () => saveBrightOf(primaryOf(ED.slot), ED.bright, el("ed-saved"));
+
 function saveEdit(){
-  clearTimeout(ED.timer);
+  const key = ED.slot; if(!key || !SESSION) return;
+  // 얼굴·추가 작업용은 자리가 없으므로 사진으로 보낸다. 나머지는 같은 값이다.
+  const face = isFaceKey(key), extra = isExtraKey(key), pid = key.slice((face ? FACE_KEY : EXTRA_KEY).length);
+  const geo = {dx: ED.dx, dy: ED.dy, scale: ED.scale, angle: ED.angle};
+  if(extra && REVIEW) (REVIEW.extra_editors = REVIEW.extra_editors || {})[pid] = geo;
+  const body = {session_id: SESSION.session_id, ...(face || extra ? {photo_id: pid} : {slot: key}), ...geo};
   el("ed-saved").textContent = "…";
-  ED.timer = setTimeout(async () => {
-    try{
-      // 얼굴은 자리가 없으므로 사진으로 보낸다. 나머지는 같은 값이다.
-      const face = isFaceKey(ED.slot), extra = isExtraKey(ED.slot);
-      const geo = {dx: ED.dx, dy: ED.dy, scale: ED.scale, angle: ED.angle};
-      const r = await api(face ? "/api/fl/adjust" : extra ? "/api/extra/adjust" : "/api/adjust", {method:"POST",
-        headers:{"Content-Type":"application/json"},
-        body: JSON.stringify(face
-          ? {session_id: SESSION.session_id, photo_id: ED.slot.slice(FACE_KEY.length), ...geo}
-          : extra
-          ? {session_id: SESSION.session_id, photo_id: ED.slot.slice(EXTRA_KEY.length), ...geo}
-          : {session_id: SESSION.session_id, slot: ED.slot, ...geo})});
-      if(extra && REVIEW){ (REVIEW.extra_editors = REVIEW.extra_editors || {})[ED.slot.slice(EXTRA_KEY.length)] = r.editor || geo; }
-      // 서버가 cover 조건으로 배율을 되돌릴 수 있다 — 창에 빈틈이 생기지 않게
-      if(r.clamped_scale && Math.abs(r.clamped_scale - ED.scale) > 1e-6){
-        ED.scale = r.clamped_scale;
-        const p = primaryOf(ED.slot); if(p) p.editor.scale = ED.scale;
-        syncKnobs(); renderEditor(); renderSlot(ED.slot);
-      }
-      el("ed-saved").textContent = "저장됨";
-    }catch(e){ el("ed-saved").textContent = "저장 실패"; }
-  }, 200);
+  queueSave("edit:" + key, 200, async () => {
+    const r = await sendSave(face ? "/api/fl/adjust" : extra ? "/api/extra/adjust" : "/api/adjust", body, el("ed-saved"));
+    if(!r) return;
+    if(extra && r.editor && REVIEW && REVIEW.extra_editors[pid] === geo) REVIEW.extra_editors[pid] = r.editor;
+    // 서버가 cover 조건으로 배율을 되돌릴 수 있다 — 창에 빈틈이 생기지 않게. 그 사이 더
+    // 고쳤으면 다음 저장의 답이 맞춘다.
+    const p = primaryOf(key);
+    if(p && r.clamped_scale && Math.abs(r.clamped_scale - geo.scale) > 1e-6 && p.editor.scale === geo.scale){
+      p.editor.scale = r.clamped_scale;
+      if(ED.slot === key){ ED.scale = r.clamped_scale; syncKnobs(); renderEditor(); }
+      renderSlot(key);
+    }
+  });
 }
 
 function bindEditor(){
@@ -986,10 +1007,9 @@ async function runClassify(){
   showView("pre");
   preMsg("분류 중…", "busy");
   loadRefList();          // 겹쳐보기 목록 (재진에서만 내용이 있다)
+  const sid = SESSION.session_id;
   try{
-    const r = await api(FAST ? `/api/fl/classify/${SESSION.session_id}`
-                             : `/api/classify/${SESSION.session_id}`, {method:"POST"});
-    REVIEW = r.review; STAGED = r.photos;
+    if(!applyState(sid, await api(`${FAST ? "/api/fl" : "/api"}/classify/${sid}`, {method:"POST"}))) return;
     preMsg("");
     drawBins();
     renderVisitBadges();   // 예상 기준 → 실제로 정합에 쓰인 기준으로 갱신
@@ -1004,17 +1024,6 @@ function preMsg(text, kind){
 const othersOf = () => STAGED.filter(p => !p.slot && !extraOf().includes(p.id));
 const extraOf = () => (REVIEW && REVIEW.extra) || [];
 const REF_LABEL = "기준";
-
-/* "기존 화면" — 같은 탭에서 떠나므로 확정 전 작업이 있으면 먼저 묻는다 */
-{ const bc = el("btn-classic");
-  if(bc) bc.addEventListener("click", async e => {
-    if(!hasUnsaved()) return;
-    e.preventDefault();
-    if(await uiConfirm(`담아둔 사진 ${STAGED.length}장과 조정값이 사라집니다\n기존 화면으로 갈까요?`,
-                       {ok: "기존 화면으로", danger: true})){
-      LEAVE_OK = true; location.href = bc.href;
-    }
-  }); }
 
 /* 추가 작업용의 창 비율 버튼 — 지금 모양의 **반대**를 글자로 보인다(누르면 그리 바뀐다).
    얼굴 라벨이면 세로가 기본. 바꾸면 서버가 조정값을 초기화하므로 다시 pick 해 그린다. */
@@ -1053,12 +1062,13 @@ function photoCard(p, isPrimary, binKey){   // binKey는 PPT 배지 표시에만
 
 /* 상하반전 — 교합면은 거울로 찍어 뒤집어 본다. 분류가 정한 기본값을 사진마다 고칠 수 있다. */
 async function flipPhoto(pid, on){
+  const sid = SESSION.session_id;
   try{
     // Fastest Lap 은 제 길로 — 기준 사진의 정합 캐시까지 같이 무효화한다
     const r = await api(FAST ? "/api/fl/flip" : "/api/flip", {method:"POST", headers:{"Content-Type":"application/json"},
-      body: JSON.stringify(FAST ? {session_id: SESSION.session_id, photo_id: pid, on}
-                                : {session_id: SESSION.session_id, photo_id: pid, flip_v: on})});
-    REVIEW = r.review; STAGED = r.photos;
+      body: JSON.stringify(FAST ? {session_id: sid, photo_id: pid, on}
+                                : {session_id: sid, photo_id: pid, flip_v: on})});
+    if(!applyState(sid, r)) return;
     drawBins();
   }catch(e){ preMsg(e.status === 404 ? "상하반전은 서버 업데이트 뒤에 쓸 수 있습니다" : e.message, "err"); }
 }
@@ -1282,11 +1292,12 @@ function bindBinDnD(){
 async function sortFace(){
   const btn = el("face-sort");
   if(btn) btn.disabled = true;
+  const sid = SESSION.session_id;
   try{
     const r = await api(FAST ? "/api/fl/sort" : "/api/sort", {method:"POST",
       headers:{"Content-Type":"application/json"},
-      body: JSON.stringify({session_id: SESSION.session_id, slot: "FACE"})});
-    REVIEW = r.review; STAGED = r.photos;
+      body: JSON.stringify({session_id: sid, slot: "FACE"})});
+    if(!applyState(sid, r)) return;
     drawBins();
     // 촬영시각이 없는 사진이 섞여 있으면 무엇을 근거로 세웠는지 알려준다 —
     // 조용히 파일명 순으로 세우면 사용자가 결과를 믿을 수 없다.
@@ -1298,11 +1309,12 @@ async function sortFace(){
 }
 
 async function assign(pid, slot, at){
+  const sid = SESSION.session_id;
   try{
     const r = await api(FAST ? "/api/fl/assign" : "/api/assign", {method:"POST",
       headers:{"Content-Type":"application/json"},
-      body: JSON.stringify({session_id: SESSION.session_id, photo_id: pid, slot, at})});
-    REVIEW = r.review; STAGED = r.photos;
+      body: JSON.stringify({session_id: sid, photo_id: pid, slot, at})});
+    if(!applyState(sid, r)) return;
     drawBins();
   }catch(e){ preMsg(e.message, "err"); }
 }
@@ -1349,7 +1361,17 @@ el("err-copy").onclick = async e => {
   setTimeout(() => { b.textContent = label; }, 1600);
 };
 
+/* 서버가 준 사진·검수 상태를 받아들인다 — **물어본 작업이 아직 이 화면의 작업일 때만**.
+   환자를 넘긴 뒤 늦게 온 앞 환자의 답이 뒤 환자의 상자를 덮으면 안 된다. */
+function applyState(sid, r){
+  if(!SESSION || SESSION.session_id !== sid) return false;
+  STAGED = r.photos;
+  if(r.review) REVIEW = r.review;
+  return true;
+}
+
 const api = async (url, opt) => {
+  const mine = SESSION;            // 이 요청을 보낸 작업
   const r = await fetch(url, opt);
   /* 본문을 **글자로 먼저** 받는다. 서버가 처리하지 못한 예외를 만나면 평문으로
      "Internal Server Error" 가 오는데, 그걸 곧장 JSON 으로 읽으면 화면에는 진짜
@@ -1372,10 +1394,9 @@ const api = async (url, opt) => {
     if(isJson && d?.trace) noteServerError(url, d.detail || "", d.trace);
     else if(!isJson && r.status >= 500) noteServerError(url, e.message, body);
     e.status = r.status; e.data = d;
-    // 410 은 **지금 세션**의 요청일 때만 만료로 본다 — 방금 버린 이전 세션의 늦은 응답이
-    // 새로 시작한 작업을 지우면 안 된다. 세션 번호는 주소나 본문 어딘가에 들어 있다.
-    if(r.status === 410 && SESSION &&
-       `${url} ${typeof opt?.body === "string" ? opt.body : ""}`.includes(SESSION.session_id)) onSessionExpired();
+    // 410 은 **보낼 때의 작업이 아직 이 화면의 작업일 때만** 만료로 본다 — 방금 버린
+    // 이전 작업의 늦은 응답이 새로 시작한 작업을 지우면 안 된다.
+    if(r.status === 410 && mine && mine === SESSION) onSessionExpired();
     throw e;
   }
   // 200 인데 JSON 이 아니다. null 을 조용히 돌려주면 부르는 쪽에서 엉뚱한 자리의
@@ -1499,6 +1520,7 @@ async function drawRootPicker(path, host, onPick, labels){
   el("pk-cancel").onclick = () => closePicker(host);
   el("pk-ok").onclick = async () => {
     if(onPick){ closePicker(host); onPick(r.path); return; }
+    if(!await okToDrop("저장 위치를 바꿀까요?", "바꾸기")) return;
     try{
       const res = await api("/api/root", {method:"POST",
         headers:{"Content-Type":"application/json"}, body: JSON.stringify({path: r.path})});
@@ -1771,11 +1793,16 @@ function closeServerSession(sid){
 addEventListener("pagehide", e => { if(SESSION && !e.persisted) closeServerSession(SESSION.session_id); });
 
 /* 확정 전 작업이 있으면 탭 닫기 · 새로고침 전에 브라우저가 한 번 묻는다. 사람이 떠나기로
-   한 뒤에만 위 pagehide 가 세션을 닫는다. 앱 안에서 이미 물어 본 이동(기존 화면)은 건너뛴다. */
-let LEAVE_OK = false;
+   한 뒤에만 위 pagehide 가 세션을 닫는다. */
+/* 담아둔 사진을 잃는 이동 앞에서 묻는다 — 작업을 버리는 길은 모두 여기를 지난다.
+   담은 것이 없으면 묻지 않고 true */
+async function okToDrop(ask, ok){
+  return !STAGED.length ||
+    await uiConfirm(`담아둔 사진 ${STAGED.length}장이 사라집니다\n${ask}`, {ok, danger: true});
+}
 const hasUnsaved = () => !!(SESSION && STAGED && STAGED.length);
 addEventListener("beforeunload", e => {
-  if(LEAVE_OK || !hasUnsaved()) return;
+  if(!hasUnsaved()) return;
   e.preventDefault(); e.returnValue = "";
 });
 /* 드롭존 밖에 사진을 떨어뜨리면 브라우저가 그 파일을 탭에 열어 작업이 사라진다 — 막는다.
@@ -1786,12 +1813,23 @@ addEventListener("dragover", e => {
 });
 addEventListener("drop", e => e.preventDefault());
 
+/* 작업 하나에 딸린 화면 상태를 비운다 — 새로 생기는 것도 **여기에만** 적는다.
+   빠뜨린 것이 있으면 앞 환자의 값이 다음 환자의 덱에 들어간다(옮긴 안내선이 그랬다). */
+function clearWork(){
+  dropSaves();
+  STAGED = []; REVIEW = null; ED.slot = null; FED.cell = null;
+  NOTES = null; NOTE_DIRTY.clear();
+  LINEMOVES = {}; FAST_OVERWRITE = new Set();
+}
+
 function resetSession(){
   // 이 탭이 쥐던 세션은 서버에서도 버린다 — 되찾을 길이 없는 작업이 업데이트를 막지 않게.
   // 확정을 마친 세션이면 서버가 이미 지웠으니 조용히 넘어간다.
   if(SESSION) closeServerSession(SESSION.session_id);
   SESSION = null;
-  STAGED = []; REVIEW = null; ED.slot = null;
+  PENDING = null;           // 만드는 중이던 세션도 이 작업의 것이다
+  openPatient.want = null;
+  clearWork();
   boardEl.innerHTML = ""; segEl.innerHTML = "";
   setStep("setup", "", "");
   ["pre","proc","fin"].forEach(v => setStep(v, "", ""));
@@ -1803,7 +1841,6 @@ function resetSession(){
   PEEK.on = false; clearTimeout(PEEK.timer);
   drawPeekBadge();          // 칩과 판 위 안내를 함께 거둔다
   GRID.on = false;
-  NOTES = null; NOTE_DIRTY.clear();
   renderVisitBadges();
   syncTabs();
 }
@@ -1815,14 +1852,16 @@ function resetSession(){
    순간은 그 환자를 열었을 때 하나뿐이다. 한 번 읽은 덱은 서버가 기억하므로
    다음부터는 목록에도 그냥 실려 온다. */
 async function openPatient(folder){
-  const i = PATIENTS.findIndex(x => x.folder === folder);
-  if(i < 0) return null;
-  if(PATIENTS[i].pending){
-    try{
-      PATIENTS[i] = await api("/api/patient?folder=" + encodeURIComponent(folder));
-    }catch(e){ /* 못 읽어도 환자는 연다 — 차수 칸만 빈 채로 */ }
+  const at = () => PATIENTS.findIndex(x => x.folder === folder);
+  if(at() < 0) return null;
+  openPatient.want = folder;               // 마지막에 누른 환자만 연다 — 느린 덱의 늦은 답이 선택을 되돌리지 않게
+  if(PATIENTS[at()].pending){
+    // 못 읽어도 환자는 연다 — 차수 칸만 빈 채로
+    const got = await api("/api/patient?folder=" + encodeURIComponent(folder)).catch(() => null);
+    if(openPatient.want !== folder || at() < 0) return null;
+    if(got) PATIENTS[at()] = got;
   }
-  picked = PATIENTS[i];
+  picked = PATIENTS[at()];
   const row = el("plist").querySelector(`.prow[data-folder="${CSS.escape(folder)}"]`);
   if(row) row.innerHTML = rowHtml(picked);
   drawList();
@@ -1878,8 +1917,7 @@ function drawList(){
     b.dataset.folder = p.folder;
     b.innerHTML = rowHtml(p);
     b.onclick = async () => {
-      if(STAGED.length && picked && picked.folder !== p.folder &&
-         !await uiConfirm(`담아둔 사진 ${STAGED.length}장이 사라집니다\n다른 환자로 넘어갈까요?`, {ok: "넘어가기", danger: true})) return;
+      if(picked && picked.folder !== p.folder && !await okToDrop("다른 환자로 넘어갈까요?", "넘어가기")) return;
       if(picked && picked.folder !== p.folder) resetSession();
       // 읽는 데 한 박자 걸릴 수 있다(공유 폴더면 더). 누른 줄에서 바로 알린다.
       if(p.pending) b.querySelector(".hist").innerHTML =
@@ -2023,7 +2061,6 @@ function drawDetail(){
   bindOrthoFix(p);
   drawStaged();
   drawTrack(p, V);
-  const hb = el("btn-hist"); if(hb) hb.onclick = openHist;
   const ob = el("btn-open-here"); if(ob) ob.onclick = () => openPatientDir(p.folder);
 }
 
@@ -2208,6 +2245,10 @@ function orthoFixNote(p, diag){
 /* 폴더 이름 고치기 — 고친 뒤 그 이름으로 다시 읽는다. 탐색기에서 하면 창을
    오가야 하고, 사본이 생기면 어느 쪽을 고쳤는지 잃는다. */
 async function renameFolder(folder, suggest){
+  if(STAGED.length){       // 열린 작업은 옛 이름의 폴더에 저장한다 — 이름만 바꾸면 폴더가 둘로 갈린다
+    uiAlert("사진을 담은 뒤에는 폴더 이름을 바꿀 수 없습니다\n담아둔 사진을 비우거나 확정한 뒤에 바꿔 주세요.");
+    return;
+  }
   const name = (await uiPrompt("새 폴더 이름", suggest) || "").trim();
   if(!name || name === folder) return;
   try{
@@ -2230,47 +2271,6 @@ function bindOrthoFix(p){
   // 폴더 이름의 교정번호만 덱의 것으로 바꿔 제안한다. 사람이 그 자리에서 고칠 수 있다.
   if(ren) ren.onclick = () => renameFolder(
     p.folder, p.folder.replace(p.ortho_id, ren.dataset.orthoRename));
-}
-
-/* 첫 진료 → (이력 펼치기) → 마지막 진료. 세로로 놓아 시간축이 그대로 읽히게. */
-function timeline(p){
-  const v = p.visits, dt = p.visit_dates || {};
-  if(!v.length) return `<p class="tl-none">진료 기록 없음</p>`;
-  const node = L =>
-    `<div class="tl-node"><b>${L}</b><span class="tl-date">${dt[L] || "—"}</span>` +
-    `<span class="tl-ago">${ago(dt[L])}</span></div>`;
-  if(v.length === 1) return `<div class="tl">${node(v[0])}</div>`;
-  return `<div class="tl">${node(v[0])}` +
-    `<button class="tl-more" id="btn-hist">재진 이력 자세히 <span class="mid">…</span></button>` +
-    `${node(v[v.length - 1])}</div>`;
-}
-
-/* "2Y 4M 전" — 진료 간격은 교정 치료에서 그 자체로 임상 정보다.
-   단위를 영문 약자로 두면 숫자가 눈에 먼저 들어오고 폭도 일정하다. */
-function ago(date){
-  if(!date) return "";
-  const [y, m, d] = date.split(".").map(Number);
-  const then = new Date(y, m - 1, d), now = new Date();
-  const days = Math.floor((now - then) / 86400000);
-  if(days <= 0) return "오늘";
-  if(days < 31) return `${days}D 전`;
-  let mo = (now.getFullYear() - then.getFullYear()) * 12 + (now.getMonth() - then.getMonth());
-  if(now.getDate() < then.getDate()) mo--;
-  if(mo < 12) return `${mo}M 전`;
-  const yy = Math.floor(mo / 12), mm = mo % 12;
-  return mm ? `${yy}Y ${mm}M 전` : `${yy}Y 전`;
-}
-
-/* 차수 이력 — PPT 라벨에서 온 차수·날짜만 쓴다 (사진 파일은 보지 않는다) */
-function openHist(){
-  const v = picked?.visits || [], dt = picked?.visit_dates || {};
-  el("hist-sub").textContent = `${esc(picked.name)} · 총 ${v.length}차수`;
-  el("hist-list").innerHTML = v.map(L =>
-    `<div class="hrow"><b>${L}</b>` +
-    `<span class="hd">${dt[L] || "—"}</span>` +
-    `<span class="ha">${ago(dt[L])}</span></div>`).join("")
-    || `<p class="empty">차수 기록이 없습니다</p>`;
-  el("dlg-hist").showModal();
 }
 
 /* 사진 추가 섹션 제목 오른쪽에 상황을 알린다 — 진행과 오류가 같은 자리,
@@ -2421,12 +2421,12 @@ async function clearStaged(pool){
   const what = pool === "ref" ? "정합용 기준 사진 " : pool === "cur" ? "오늘 사진 " : "담아둔 사진 ";
   if(!await uiConfirm(`${what}${list.length}장을 모두 지웁니다\n다시 넣으려면 파일을 다시 골라야 합니다.`, {ok: "모두 지우기", danger: true})) return;
   stageMsg("지우는 중…", "busy");
+  const sid = SESSION.session_id;
   try{
     const r = await api(FAST
-      ? `/api/fl/photos/${SESSION.session_id}` + (pool ? `?pool=${pool}` : "")
-      : `/api/photos/${SESSION.session_id}`, {method: "DELETE"});
-    STAGED = r.photos;
-    if(FAST) REVIEW = r.review;
+      ? `/api/fl/photos/${sid}` + (pool ? `?pool=${pool}` : "")
+      : `/api/photos/${sid}`, {method: "DELETE"});
+    if(!applyState(sid, r)) return;
     stageMsg("");
     drawStaged();
     loadNotes();     // 촬영일이 사라졌다 — 노트의 날짜·개월도 다시 받는다
@@ -2441,46 +2441,50 @@ function ensureSession(){
   // 세션을 만드는 중에 또 부르면(기준·오늘 칸에 연달아 떨어뜨림) 같은 약속을 기다린다
   const who = sessionWho();
   if(PENDING?.who !== who){
-    const mine = PENDING = {who, job: ensureSessionOnce()};
-    mine.job.catch(() => {}).finally(() => { if(PENDING === mine) PENDING = null; });
+    const mine = PENDING = {who}, done = () => { if(PENDING === mine) PENDING = null; };
+    mine.job = openSessionFor(mine);
+    mine.job.then(done, done);
   }
   return PENDING.job;
 }
-/* 만든 세션을 연다 — 그 사이 다른 환자로 넘어갔으면 열지 않고 서버에서도 버린다 */
-function startSessionFor(who, r){
-  if(sessionWho() !== who){
+async function openSessionFor(mine){
+  const solo = FAST && !picked;        // 환자 없이 폴더만으로
+  let body;
+  if(solo){
+    body = fastFolderBody();           // 폴더 이름이 없으면 여기서 멈춘다
+    if(SESSION) return SESSION;        // 이미 열렸다 — 이름은 fastSyncNames 가 맞춘다
+  }else{
+    if(SESSION && SESSION.folder === mine.who) return SESSION;
+    const err = el("vc-err");
+    if(err && err.textContent) throw new Error(err.textContent);
+    body = {folder: mine.who, fast: FAST, ...visitOverride()};
+  }
+  const r = await api(solo ? "/api/fl/session" : "/api/session", {method:"POST",
+    headers:{"Content-Type":"application/json"}, body: JSON.stringify(body)});
+  // 그 사이 이 작업을 떠났으면 열지 않고 서버에서도 버린다
+  if(PENDING !== mine || sessionWho() !== mine.who){
     closeServerSession(r.session_id);
     throw new Error("다른 환자로 넘어가 사진을 넣지 않았습니다");
   }
   startSession(r);
   return r;
 }
-async function ensureSessionOnce(){
-  if(FAST && !picked) return fastFolderSession();
-  if(SESSION && SESSION.folder === picked.folder) return SESSION;
-  const err = el("vc-err");
-  if(err && err.textContent) throw new Error(err.textContent);
-  const who = sessionWho();
-  return startSessionFor(who, await api("/api/session", {method:"POST",
-    headers:{"Content-Type":"application/json"},
-    body: JSON.stringify({folder: who, fast: FAST, ...visitOverride()})}));
-}
 
 async function addFiles(files, pool){
   const who = sessionWho();
   stageMsg(`${files.length}장 올리는 중…`, "busy");
   try{
-    await ensureSession();
+    const sid = (await ensureSession()).session_id;
     const fd = new FormData();
     for(const f of files) fd.append("files", f);
-    const url = FAST ? `/api/fl/photos/${SESSION.session_id}?pool=${pool || "cur"}`
-                     : `/api/photos/${SESSION.session_id}`;
-    const r = await api(url, {method:"POST", body: fd});
-    if(sessionWho() !== who) return;   // 올리는 사이 다른 환자로 넘어갔다 — 그 화면을 덮지 않는다
-    STAGED = r.photos;
-    if(FAST) REVIEW = r.review;
-    stageMsg("");
+    const r = await api(FAST ? `/api/fl/photos/${sid}?pool=${pool || "cur"}` : `/api/photos/${sid}`,
+                        {method:"POST", body: fd});
+    if(!applyState(sid, r)) return;   // 올리는 사이 이 작업을 떠났다 — 그 화면을 덮지 않는다
     drawStaged();
+    // 열지 못한 파일은 말해 준다 — 조용히 빼면 사진이 빠진 줄 모르고 확정한다
+    const bad = r.skipped || [];
+    stageMsg(bad.length ? `열 수 없어 뺀 파일 ${bad.length}개 — ${bad.slice(0, 3).join(", ")}${bad.length > 3 ? " …" : ""}` : "",
+             bad.length ? "err" : "");
     // 노트를 다시 받는다 — 날짜·개월은 사진 EXIF 촬영일에서 오는데, 노트는
     // 세션이 열리자마자(사진이 없을 때) 한 번 받아 두므로 여기서 갱신하지
     // 않으면 새로고침 전까지 작업일이 박혀 보인다.
@@ -2489,10 +2493,10 @@ async function addFiles(files, pool){
 }
 
 async function dropStaged(pid){
+  const sid = SESSION.session_id;
   try{
-    const r = await api(FAST ? `/api/fl/photos/${SESSION.session_id}/${pid}`
-                             : `/api/photos/${SESSION.session_id}/${pid}`, {method:"DELETE"});
-    STAGED = r.photos; drawStaged();
+    if(!applyState(sid, await api(`${FAST ? "/api/fl" : "/api"}/photos/${sid}/${pid}`, {method:"DELETE"}))) return;
+    drawStaged();
     loadNotes();     // 사진이 빠지면 촬영일 최빈값도 달라질 수 있다
   }catch(e){ stageMsg(e.message, "err"); }
 }
@@ -2565,6 +2569,7 @@ async function openSession(body, errId){  // 새 환자 모달 전용
     if(e.data?.error === "patient_exists"){
       if(PATIENTS.some(p => p.folder === e.data.folder)){
         dlg().close();
+        resetSession();
         await openPatient(e.data.folder);
         stageMsg(e.message, "err");
       }
@@ -2589,13 +2594,12 @@ function startSession(r){
   // 세션이 만들어진 뒤에는 차수·위치를 못 바꾼다 — 세션이 이미 그 값으로 산다
   for(const id of ["v-letter", "v-pos"]){ const n = el(id); if(n) n.disabled = true; }
   // 헤더의 환자 칩은 두지 않는다 — 환자·차수는 사이드바 1단계와 화면 머리글이 말한다
-  STAGED = []; REVIEW = null; ED.slot = null;
+  clearWork();
   syncFinButtons();
   setStep("setup", "", `${r.ids.name} · ${r.visit}`);
   setStep("pre",  "", r.ppt_exists ? `이전 ${r.prev_visits.join(",")}` : "");
   setStep("proc", "", "");
   setStep("fin",  "", "");
-  NOTES = null; NOTE_DIRTY.clear();
   renderVisitBadges();
   syncTabs();
 }
@@ -2685,7 +2689,7 @@ const slideLabelOf = n => (((CASE && CASE.labels) || {})[n]) || "";
    (창cm × px_per_cm = 1270px 기준)로 들고, 화면 캔버스는 그보다 작게 쓰므로
    그릴 때만 배율 k 를 곱한다. 그래서 캔버스 해상도를 바꿔도 저장값은 그대로다. */
 const FED = {cell:null, dx:0, dy:0, scale:1, angle:0, bright:0,
-             img:null, drag:false, lx:0, ly:0, timer:null, btimer:null};
+             img:null, drag:false, lx:0, ly:0};
 const faceCanvas = {};                        // cell -> 보드 캔버스
 const FACE_EDIT_W = 520, FACE_CELL_W = 240;   // 캔버스 실픽셀 폭
 
@@ -3013,7 +3017,6 @@ function drawSlideLines(sheet, n){
 }
 
 let LINEMOVES = {};              // id -> [dx_cm, dy_cm]
-let lineSaveTimer = null;
 
 function bindLineDrag(g, ln, sheet){
   let sx = 0, sy = 0, base = null;
@@ -3057,21 +3060,12 @@ function moveLineEls(g, ln){
 }
 
 function queueLineSave(){
-  clearTimeout(lineSaveTimer);
-  lineSaveTimer = setTimeout(async () => {
-    if(!SESSION) return;
-    const note = el("face-saved");
-    if(note) note.textContent = "…";
-    try{
-      // 되돌린 선은 null 로 보내 서버에서도 지운다
-      const moves = {};
-      for(const ln of linesOf(FSLIDE)) moves[ln.id] = LINEMOVES[ln.id] || null;
-      await api("/api/lines", {method:"POST",
-        headers:{"Content-Type":"application/json"},
-        body: JSON.stringify({session_id: SESSION.session_id, moves})});
-      if(note) note.textContent = "저장됨";
-    }catch(e){ if(note) note.textContent = e.message; }
-  }, 300);
+  if(!SESSION) return;
+  const moves = {};                       // 되돌린 선은 null 로 보내 서버에서도 지운다
+  for(const ln of linesOf(FSLIDE)) moves[ln.id] = LINEMOVES[ln.id] || null;
+  const body = {session_id: SESSION.session_id, moves}, mark = el("face-saved");
+  mark.textContent = "…";
+  queueSave("lines:" + FSLIDE, 300, () => sendSave("/api/lines", body, mark, e => e.message));
 }
 
 async function pickFace(key){
@@ -3083,7 +3077,9 @@ async function pickFace(key){
   FED.dx = st.dx; FED.dy = st.dy; FED.scale = st.scale; FED.angle = st.angle;
   const pid = faceSlots()[key];
   FED.bright = pid ? (+facePhoto(pid).brightness || 0) : 0;
-  FED.img = pid ? await getImg(facePhoto(pid).thumb) : null;
+  const img = pid ? await getImg(facePhoto(pid).thumb) : null;
+  if(FED.cell !== key) return;
+  FED.img = img;
   // 모델이 예측을 기각한 자리는 cover-fit 이라 사람이 잡아 줘야 한다 — 그 사실을 밝힌다
   const how = c.from ? ` · ${mirrorSourceName(c)}에 연동됩니다`
             : !pid ? " · 비어 있음"
@@ -3170,32 +3166,25 @@ function syncMirrorEditors(srcCell){
 }
 
 function saveFaceEdit(){
-  clearTimeout(FED.timer);
+  const cell = FED.cell; if(!cell || !SESSION) return;
+  const geo = {dx: FED.dx, dy: FED.dy, scale: FED.scale, angle: FED.angle};
+  const body = {session_id: SESSION.session_id, cell, ...geo};
   el("face-saved").textContent = "…";
-  FED.timer = setTimeout(async () => {
-    const sent = FED.cell;
-    try{
-      const r = await api("/api/face/adjust", {method:"POST",
-        headers:{"Content-Type":"application/json"},
-        body: JSON.stringify({session_id: SESSION.session_id, cell: sent,
-                              dx: FED.dx, dy: FED.dy, scale: FED.scale, angle: FED.angle})});
-      // 그 사이 다른 자리로 옮겨 갔으면 이 응답으로 화면을 건드리지 않는다(늦게 온 응답)
-      if(FED.cell !== sent){ el("face-saved").textContent = "저장됨"; return; }
-      // 서버가 cover 조건으로 배율을 되돌릴 수 있다 — 창에 빈틈이 생기지 않게
-      if(r.clamped_scale && Math.abs(r.clamped_scale - FED.scale) > 1e-6){
-        FED.scale = r.clamped_scale;
-        syncFaceKnobs(); renderFaceEditor(); renderFaceCell(FED.cell);
-      }
-      if(r.face_editors && REVIEW){
-        // 보낸 자리의 파생 자리(10·11)만 서버 환산값으로 — 다른 자리의 화면 값은 건드리지 않는다
-        REVIEW.face_editors = REVIEW.face_editors || {};
-        for(const m of faceMirrors()) if(m.from === sent && r.face_editors[m.cell]){
-          REVIEW.face_editors[m.cell] = r.face_editors[m.cell]; renderFaceCell(m.cell);
-        }
-      }
-      el("face-saved").textContent = "저장됨";
-    }catch(e){ el("face-saved").textContent = "저장 실패"; }
-  }, 200);
+  queueSave("face:" + cell, 200, async () => {
+    const r = await sendSave("/api/face/adjust", body, el("face-saved"));
+    if(!r || !REVIEW) return;
+    // 서버가 cover 조건으로 배율을 되돌릴 수 있다 — 창에 빈틈이 생기지 않게
+    const eds = REVIEW.face_editors = REVIEW.face_editors || {}, st = eds[cell];
+    if(st && r.clamped_scale && Math.abs(r.clamped_scale - geo.scale) > 1e-6 && st.scale === geo.scale){
+      st.scale = r.clamped_scale;
+      if(FED.cell === cell){ FED.scale = st.scale; syncFaceKnobs(); renderFaceEditor(); }
+      renderFaceCell(cell);
+    }
+    // 이 자리의 파생 자리(10·11)만 서버 환산값으로 — 다른 자리의 화면 값은 건드리지 않는다
+    for(const m of faceMirrors()) if(m.from === cell && r.face_editors && r.face_editors[m.cell]){
+      eds[m.cell] = r.face_editors[m.cell]; renderFaceCell(m.cell);
+    }
+  });
 }
 
 function afterFaceBright(){
@@ -3206,28 +3195,19 @@ function afterFaceBright(){
 }
 
 function saveFaceBright(){
-  clearTimeout(FED.btimer);
-  el("face-saved").textContent = "…";
-  FED.btimer = setTimeout(async () => {
-    const pid = faceSlots()[FED.cell]; if(!pid) return;
-    try{
-      await api("/api/brightness", {method:"POST",
-        headers:{"Content-Type":"application/json"},
-        body: JSON.stringify({session_id: SESSION.session_id,
-                              photo_id: pid, value: FED.bright})});
-      el("face-saved").textContent = "저장됨";
-    }catch(e){ el("face-saved").textContent = "저장 실패"; }
-  }, 200);
+  const pid = faceSlots()[FED.cell];
+  saveBrightOf(pid ? facePhoto(pid) : null, FED.bright, el("face-saved"));
 }
 
 /* 촬영순 순서대로 자리를 다시 채운다(손으로 고친 것도 덮어쓴다) */
 async function autoFace(){
   const btn = el("face-auto"); btn.disabled = true;
+  const sid = SESSION.session_id;
   try{
     const r = await api("/api/face/auto", {method:"POST",
       headers:{"Content-Type":"application/json"},
-      body: JSON.stringify({session_id: SESSION.session_id})});
-    REVIEW = r.review; STAGED = r.photos;
+      body: JSON.stringify({session_id: sid})});
+    if(!applyState(sid, r)) return;
     drawFace();
     el("face-saved").textContent =
       `${r.placed}/${r.cells} 자리` + (r.placed ? ` · 자동 프레이밍 ${r.framed}장` : "");
@@ -3391,7 +3371,7 @@ async function assignFace(cell, pid){
    끼워 박스 텍스트를 만든다 — 차수마다 같은 모양으로 남게 하려는 것이다.
    비워 둔 칸이 만든 줄은 서버가 통째로 버린다("U: " 같은 껍데기를 안 남긴다). */
 let NOTES = null;
-const NOTE_DIRTY = new Set();   // 사람이 타이핑한 칸 — 저장은 이 칸들만 보낸다
+const NOTE_DIRTY = new Map();   // 칸 -> 사람이 타이핑한 글. 저장은 이 칸들만 보낸다
 const NOTE_LABEL = {NOTE_DATE:"좌상단 · 날짜/차수", NOTE_STATUS:"우상단 · 와이어/기간",
                     NOTE_SOAP:"좌상단 · s) p)", NOTE_LL:"좌하단 · 메모",
                     NOTE_NEXT:"우하단 · n) 다음"};
@@ -3499,7 +3479,7 @@ function drawNoteOverlay(){
     const rst = document.createElement("button");
     rst.type = "button"; rst.className = "nrst"; rst.textContent = "↺";
     rst.title = "서식(자동 계산)으로 되돌리기";
-    rst.onclick = async () => { await saveNoteBoxes({[key]: ""}); drawNoteOverlay(); };
+    rst.onclick = async () => { await flushSaves(); await saveNoteBoxes({[key]: ""}); drawNoteOverlay(); };
     box.appendChild(rst);
     layer.appendChild(box);
   }
@@ -3584,7 +3564,8 @@ function drawNoteDock(key){
   const rst = el("nt-reset");
   rst.hidden = !overridden;
   rst.onclick = async () => {
-    await saveNotes({boxes: {[key]: ""}});
+    await flushSaves();                    // 막 친 글이 되돌린 뒤에 도착해 다시 덮지 않게
+    await saveNoteBoxes({[key]: ""});
     drawNoteOverlay(); drawNoteDock(key);
   };
   if(overridden)
@@ -3606,7 +3587,7 @@ function noteFieldRow(f){
   // 예전에는 모든 칸을 통째로 보냈고, 서버가 전부를 "사용자 수정"으로 기록해
   // 기본값이 얼어붙었다: 기준일을 바꿔도 이미 굳은 옛 값이 이겨서 노트가 안 변했다.
   input.oninput = () => {
-    NOTE_DIRTY.add(f.key);
+    NOTE_DIRTY.set(f.key, input.value);
     NOTES.values[f.key] = input.value; queueNoteValues();
   };
   lab.appendChild(input);
@@ -3697,16 +3678,8 @@ function noteFieldRow(f){
   return lab;
 }
 
-let noteBoxTimer = null, noteBoxPending = {};
-function queueNoteBox(key, val){
-  noteBoxPending[key] = val;
-  clearTimeout(noteBoxTimer);
-  // 타이핑 중에 오버레이를 다시 그리면 커서가 튄다 — 저장만 하고 미리보기만 갱신
-  noteBoxTimer = setTimeout(async () => {
-    const boxes = noteBoxPending; noteBoxPending = {};
-    await saveNoteBoxes(boxes);
-  }, 400);
-}
+// 타이핑 중에 오버레이를 다시 그리면 커서가 튄다 — 저장만 한다
+function queueNoteBox(key, val){ queueSave("notebox:" + key, 400, () => saveNoteBoxes({[key]: val})); }
 
 /* 서버로 보낸다. payload 를 안 주면 칸 값 전체를 보낸다.
 
@@ -3719,14 +3692,16 @@ async function saveNotes(payload){
   const marks = [el("ed-saved"), el("face-saved")].filter(Boolean);
   for(const m of marks) m.textContent = "…";
   try{
-    NOTES = await api("/api/notes", {method:"POST",
+    const sid = SESSION.session_id;
+    const got = await api("/api/notes", {method:"POST",
       headers:{"Content-Type":"application/json"},
-      body: JSON.stringify({session_id: SESSION.session_id,
+      body: JSON.stringify({session_id: sid,
                             // 타이핑한 칸만 — 전체를 보내면 서버가 모든 칸을
                             // "사용자 수정"으로 얼려 자동 계산이 다시는 안 바뀐다
-                            ...(payload || {values: Object.fromEntries(
-                              [...NOTE_DIRTY].map(k =>
-                                [k, (NOTES && NOTES.values[k]) || ""]))})})});
+                            ...(payload || {values: Object.fromEntries(NOTE_DIRTY)})})});
+    if(!SESSION || SESSION.session_id !== sid) return;
+    NOTES = got;
+    Object.assign(NOTES.values, Object.fromEntries(NOTE_DIRTY));   // 기다리는 사이 더 친 글을 옛 값이 덮지 않게
     for(const m of marks) m.textContent = "저장됨";
   }catch(e){
     for(const m of marks) m.textContent = "저장 실패";
@@ -3751,14 +3726,12 @@ async function loadNotes(){
 
 /* 칸을 타이핑하는 동안 매 글자마다 보내지 않는다. 저장이 끝나면 판 위
    오버레이도 다시 그린다 — 서식이 만든 글이 곧바로 보여야 한다. */
-let noteValTimer = null;
 function queueNoteValues(){
-  clearTimeout(noteValTimer);
-  noteValTimer = setTimeout(async () => {
+  queueSave("notevals", 250, async () => {
     await saveNotes();
     drawNoteOverlay();
     drawInfoBoxes();              // 환자정보 장의 미리보기도 같이 따라간다
-  }, 250);
+  });
 }
 
 /* 검수·조정 화면의 탭. IntraOral은 십자뷰 편집, FACE는 케이스 슬라이드 배치.
@@ -3858,18 +3831,11 @@ function setTheme(t){
   syncThemeSeg();
 }
 
-addEventListener("keydown", e => {
-  if(e.target.tagName === "INPUT") return;
-  const s = SLOTS.find(x => x.hk === +e.key);
-  if(s && s.cls){ showView("proc"); pick(s.key); }
-});
-
 el("btn-new-pt").onclick = openNewDialog;
 { const kb = el("btn-keys"), kd = el("dlg-keys");
   if(kb && kd){ kb.onclick = () => kd.showModal(); el("keys-close").onclick = () => kd.close(); } }
 el("new-cancel").onclick = () => dlg().close();
-el("hist-close").onclick = () => el("dlg-hist").close();
-el("new-ok").onclick = () => openSession(newIds(), "new-err");
+el("new-ok").onclick = async () => { if(await okToDrop("새 환자로 넘어갈까요?", "넘어가기")) openSession(newIds(), "new-err"); };
 for(const id of ["f-name","f-ortho"]){
   el(id).oninput = syncPreview;
   el(id).onkeydown = e => { if(e.key === "Enter"){ e.preventDefault(); el("new-ok").click(); } };
@@ -3895,8 +3861,7 @@ async function showRoot(root, roots){
 async function selectRoot(path){
   const now = (ROOTS.find(r => r.current) || {}).path || "";
   if(!path || path === now) return;
-  if(STAGED.length &&
-     !await uiConfirm(`담아둔 사진 ${STAGED.length}장이 사라집니다\n저장 위치를 바꿀까요?`, {ok: "바꾸기", danger: true})){
+  if(!await okToDrop("저장 위치를 바꿀까요?", "바꾸기")){
     drawRoots();                       // 고른 것을 되돌린다
     return;
   }
@@ -3938,6 +3903,7 @@ async function addRoot(){
     const host = el("set-picker"); host.hidden = false; drawRootPicker("", host);
     return;
   }
+  if(!await okToDrop("저장 위치를 바꿀까요?", "바꾸기")) return;
   try{
     const r = await api("/api/root", {method: "POST",
       headers: {"Content-Type": "application/json"},
@@ -4621,16 +4587,17 @@ el("btn-toproc").onclick = async () => {
         `${done.includes(k) ? "✓ " : k === cur ? "● " : ""}${slotNm(k)}</span>`).join("") + `</div>`;
   };
   if(stat) stat.hidden = true;
+  const sid = SESSION.session_id;
   try{
     for(let i = 0; i < todo.length; i++){
       // 어느 자리를 하고 있는지 이름으로 보여준다. 한 자리에 1초 넘게 걸리는
       // 단계라 숫자만 도는 것보다 "지금 상악" 이 훨씬 덜 답답하다.
       draw(i, todo[i]);
       b.textContent = `정합 중… ${slotNm(todo[i])} (${i + 1}/${todo.length})`;
-      const r = await api(`/api/register/${SESSION.session_id}`,
+      const r = await api(`/api/register/${sid}`,
         {method: "POST", headers: {"Content-Type": "application/json"},
          body: JSON.stringify({slots: [todo[i]]})});
-      REVIEW = r.review; STAGED = r.photos;
+      if(!applyState(sid, r)) return;      // 정합하는 사이 이 작업을 떠났다
       done.push(todo[i]);
     }
     draw(todo.length, null);
@@ -4711,6 +4678,8 @@ function planRow(thumb, name, file, note, cls){
     `<b>${name}</b><code>${esc(file)}</code><span class="r">${note}</span></div>`;
 }
 async function loadPlan(){
+  el("btn-commit").disabled = true;
+  await flushSaves();          // 검수에서 막 고친 값이 서버에 닿은 뒤에 계획을 받는다
   if(FAST) return fastLoadPlan();
   const body = el("fin-body"), err = el("fin-err"), btn = el("btn-commit");
   err.textContent = ""; btn.disabled = true; btn.textContent = "확정 저장"; syncFinButtons(false);
@@ -4866,7 +4835,7 @@ el("btn-openppt").onclick = async () => {
     // 파일을 못 열어 폴더로 물러선 경우 — 무엇을 열어야 하는지 짚어 준다.
     // 아무 말도 없으면 "폴더가 왜 떴지" 로 끝난다.
     if(r.opened === "folder")
-      err.textContent = `PPT를 바로 열지 못해 폴더를 열었습니다 — ${esc(r.ppt)} 를 여세요`;
+      err.textContent = `PPT를 바로 열지 못해 폴더를 열었습니다 — ${r.ppt} 를 여세요`;
   }catch(e){
     err.textContent = e.message || "미리보기를 열지 못했습니다";
   }finally{
@@ -4880,17 +4849,26 @@ el("btn-commit").onclick = async () => {
   err.textContent = ""; btn.disabled = true; btn.textContent = "저장 중…";
   try{
     let r;
-    try{
-      r = await api(`/api/commit/${SESSION.session_id}`, {method:"POST"});
-    }catch(e){
-      // 빈 슬롯은 막지 않는다 — 사진이 없는 날도 있다. 대신 반드시 되묻는다.
-      if(e.status === 409 && e.data?.error === "missing_slots"){
-        const nm = (e.data.missing || []).map(slotNm).join(", ");
-        if(!await uiConfirm(`빈 자리가 있습니다 — ${nm}\n이 칸은 비워 둔 채 사진과 슬라이드를 기록합니다.`, {ok: "이대로 확정", danger: true})){
-          btn.textContent = `빈 자리 ${(e.data.missing || []).length}곳 두고 확정`; btn.disabled = false; return;
-        }
-        r = await api(`/api/commit/${SESSION.session_id}?allow_missing=true`, {method:"POST"});
-      }else throw e;
+    const sid = SESSION.session_id, q = new URLSearchParams();
+    while(!r){
+      try{
+        r = await api(`/api/commit/${sid}?${q}`, {method:"POST"});
+      }catch(e){
+        const why = e.status === 409 && e.data?.error;
+        // 빈 슬롯은 막지 않는다 — 사진이 없는 날도 있다. 대신 반드시 되묻는다.
+        if(why === "missing_slots"){
+          const nm = (e.data.missing || []).map(slotNm).join(", ");
+          if(!await uiConfirm(`빈 자리가 있습니다 — ${nm}\n이 칸은 비워 둔 채 사진과 슬라이드를 기록합니다.`, {ok: "이대로 확정", danger: true})){
+            btn.textContent = `빈 자리 ${(e.data.missing || []).length}곳 두고 확정`; btn.disabled = false; return;
+          }
+          q.set("allow_missing", "true");
+        }else if(why === "saved_meanwhile"){
+          if(!await uiConfirm(`${e.data.detail}\n덮어쓰면 그때 저장한 사진이 지금 사진으로 바뀝니다.`, {ok: "덮어쓰기", danger: true})){
+            btn.textContent = "확정 저장"; btn.disabled = false; return;
+          }
+          q.set("overwrite", "true");
+        }else throw e;
+      }
     }
     el("fin-body").innerHTML =
         `<div class="findone">${ICON.check}<b>사진 ${(r.files || []).filter(f => /\.(jpe?g|png)$/i.test(f)).length}장${/\.pptx$/i.test((r.files || []).join(" ")) ? "과 슬라이드 1장" : ""}을 기록했습니다</b> · <code>${esc(r.patient_dir)}</code></div>`
@@ -4941,8 +4919,7 @@ addEventListener("paste", e => {
    화면 위쪽으로 되짚어 올라가는 것뿐이면 번거롭다. 확정 뒤에는 담아둔 사진이
    없으므로 묻지 않고 바로 돌아간다. */
 async function goHome(){
-  if(STAGED.length &&
-     !await uiConfirm(`담아둔 사진 ${STAGED.length}장이 사라집니다\n홈화면으로 돌아갈까요?`, {ok: "홈화면으로", danger: true})) return;
+  if(!await okToDrop("홈화면으로 돌아갈까요?", "홈화면으로")) return;
   resetSession();
   el("find").value = "";
   showView("setup");          // 저장 검토에서 눌렀으면 화면도 함께 돌아온다
@@ -4952,6 +4929,15 @@ async function goHome(){
 }
 
 el("btn-home").onclick = goHome;
+/* 기존 화면 — 같은 탭에서 떠난다. 버리기로 했으면 홈화면처럼 비우고 간다. */
+{ const bc = el("btn-classic");
+  if(bc) bc.onclick = async e => {
+    if(!hasUnsaved()) return;
+    e.preventDefault();
+    if(!await okToDrop("기존 화면으로 갈까요?", "기존 화면으로")) return;
+    resetSession(); drawDetail();
+    location.href = bc.href;
+  }; }
 el("btn-home-fin").onclick = goHome;
 el("find").oninput = drawList;
 el("sort").value = localStorage.getItem("plist_sort") || "new";

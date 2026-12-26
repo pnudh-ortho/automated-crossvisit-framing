@@ -179,7 +179,8 @@ async function fastSyncNames(){
   }catch(e){ stageMsg(e.message, "err"); }
 }
 
-async function fastFolderSession(){
+/* 환자 없이 세션을 여는 값. 폴더 이름이 없으면 그 칸을 짚어 주고 멈춘다. */
+function fastFolderBody(){
   const fi = el("fl-folder");
   const folder = (fi && fi.value.trim()) || "";
   if(!folder){
@@ -187,12 +188,7 @@ async function fastFolderSession(){
     throw new Error("저장할 폴더 이름을 먼저 적어 주세요");
   }
   if(fi) fi.classList.remove("attn");
-  if(SESSION) return SESSION;          // 이미 열렸다 — 이름은 fastSyncNames 가 맞춘다
-  const prefix = el("fl-pfx-on").checked ? el("fl-prefix").value.trim() : "";
-  const who = sessionWho();
-  return startSessionFor(who, await api("/api/fl/session", {method: "POST",
-    headers: {"Content-Type": "application/json"},
-    body: JSON.stringify({folder, prefix})}));
+  return {folder, prefix: el("fl-pfx-on").checked ? el("fl-prefix").value.trim() : ""};
 }
 
 /* 저장할 폴더 고르기.
@@ -462,20 +458,7 @@ function fastBindDnD(){
     };
   }
   for(const b of document.querySelectorAll(".flipbar"))
-    b.onclick = e => { e.stopPropagation(); fastFlip(b.dataset.pid); };
-}
-
-async function fastFlip(pid){
-  const p = STAGED.find(x => x.id === pid); if(!p) return;
-  try{
-    const r = await api("/api/fl/flip", {method: "POST",
-      headers: {"Content-Type": "application/json"},
-      body: JSON.stringify({session_id: SESSION.session_id, photo_id: pid,
-                            on: !p.flip_v})});
-    REVIEW = r.review; STAGED = r.photos;
-    // 그림 자체는 그대로다 — 뒤집는 것은 화면이다. 다시 받을 것이 없다.
-    fastDrawPairs();
-  }catch(e){ preMsg(e.message, "err"); }
+    b.onclick = e => { e.stopPropagation(); const p = photoOf(b.dataset.pid); if(p) flipPhoto(p.id, !p.flip_v); };
 }
 
 /* 정합은 슬롯별로 **병렬**이라 한 번만 부른다. 도는 동안 진행은 폴링해서 보인다 —
@@ -506,14 +489,15 @@ async function fastRegister(){
       }).join("") + `</div>`;
   };
   if(stat) stat.hidden = true;
+  const sid = SESSION.session_id;
   const timer = setInterval(async () => {
-    try{ paint((await api(`/api/fl/register/${SESSION.session_id}/status`)).progress); }
+    try{ paint((await api(`/api/fl/register/${sid}/status`)).progress); }
     catch(e){ /* 폴링 실패는 조용히 넘긴다 — 본 작업은 따로 돌고 있다 */ }
   }, 400);
   try{
     b.textContent = "정합 중…";
-    const r = await api(`/api/fl/register/${SESSION.session_id}`, {method: "POST"});
-    REVIEW = r.review; STAGED = r.photos;
+    const r = await api(`/api/fl/register/${sid}`, {method: "POST"});
+    if(!applyState(sid, r)) return;      // 정합하는 사이 이 작업을 떠났다
     paint(r.review.progress || {});
   }catch(e){
     preMsg(`정합에 실패했습니다: ${e.message}`, "err");
