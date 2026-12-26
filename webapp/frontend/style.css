@@ -30,6 +30,7 @@
   /* 고정폭은 **디스크에 실제로 있는 이름**에만 쓴다 — 파일명 · 폴더명 · 경로 · 슬라이드 번호. */
   --f-mono:"Cascadia Mono",Consolas,"SF Mono",Menlo,ui-monospace,"D2Coding",monospace;
   --rail:240px; --ctl-h:32px;   /* 툴바 컨트롤 공통 높이 */
+  --pick:#9cb8dd; --on-pick:#0a0a0a;   /* 검은 판(슬라이드) 위에서 고른 것 — 판은 두 테마에서 다 검어 색도 하나다 */
   --r-card:20px; --r-box:14px; --r-ctl:999px;    /* 카드 · 카드 안의 상자 · 누르는 것(알약) */
 }
 
@@ -128,7 +129,7 @@ svg.i{width:15px; height:15px; stroke:currentColor; fill:none; stroke-width:1.8;
    녹이고, hue-rotate(180)으로 빨강·초록 점의 색상은 되살린다. */
 .rail-logo{margin-top:auto; width:100%; height:auto; display:block;
   filter:brightness(1.1); mix-blend-mode:multiply;}
-:root[data-theme="dark"] .rail-logo{filter:invert(.95) hue-rotate(180deg); mix-blend-mode:screen;}
+:root[data-theme="dark"] .rail-logo{filter:brightness(1.1) invert(1) hue-rotate(180deg); mix-blend-mode:screen;}
 .nav{
   display:grid; grid-template-columns:26px 1fr; gap:1px 10px;
   padding:9px 10px; border-radius:var(--r-box);
@@ -155,6 +156,7 @@ svg.i{width:15px; height:15px; stroke:currentColor; fill:none; stroke-width:1.8;
 .nav[data-state="attn"] .st{color:var(--warn);}
 .nav[aria-current="page"]{background:var(--panel); color:var(--ink); box-shadow:var(--lift);}
 .nav[aria-current="page"] .n{background:var(--accent); border-color:var(--accent); color:var(--on-accent); font-weight:700;}
+.nav[aria-current="page"][data-state="done"] .n::after{color:var(--on-accent);}
 .nav[aria-current="page"] .nm{font-weight:650;}
 .nav[aria-current="page"] .code,
 .nav[aria-current="page"] .st{color:var(--ink2);}
@@ -378,8 +380,10 @@ svg.i{width:15px; height:15px; stroke:currentColor; fill:none; stroke-width:1.8;
 .find-wrap .find:focus{outline:none;}
 .ltool > .btn{height:34px; padding:0 14px; flex:none;}
 .tbrow{display:flex; gap:6px; min-width:0;}
-.tbrow > .btn{height:28px; padding:0 10px; flex:none; font-size:13px;}
-.tbrow > .sort{flex:1; min-width:0; height:28px; padding:0 11px; font:inherit; font-size:13px;
+.tbrow > .btn{height:34px; padding:0 11px; flex:none; font-size:13.5px;}
+.tbrow > .home{padding:0 15px;}
+.tbrow > .home svg.i{width:17px; height:17px;}
+.tbrow > .sort{flex:1; min-width:0; height:34px; padding:0 13px; font:inherit; font-size:13px;
   color:var(--ink); background:var(--panel); border:1px solid var(--edge); border-radius:var(--r-ctl);}
 
 /* 저장 위치 줄 — 목록과 상세 위를 가로로 다 채운다. 그래도 넘치면 앞쪽을 줄인다 */
@@ -1063,7 +1067,7 @@ svg.i{width:15px; height:15px; stroke:currentColor; fill:none; stroke-width:1.8;
 }
 /* 파생 자리는 볼 수만 있다 */
 .fcell.derived{cursor:default;}
-.fcell.derived .tag{background:var(--accent); color:var(--on-accent);}
+.fcell.derived .tag{background:var(--pick); color:var(--on-pick);}
 /* 캔버스는 자리 비율(세로로 긴 0.725)이라 contain으로 넣어야 안 늘어난다 */
 .fcell canvas{width:100%; height:100%; object-fit:contain; display:block;}
 .fcell.empty{background:repeating-linear-gradient(45deg,
@@ -1073,9 +1077,9 @@ svg.i{width:15px; height:15px; stroke:currentColor; fill:none; stroke-width:1.8;
   background:rgba(8,10,12,.72); color:#cfd8e2; font:12.5px/1.4 var(--f-mono);
 }
 .fcell.empty .tag{background:var(--panel); color:var(--ink3); border:1px solid var(--edge);}
-.fcell.on{outline:2px solid var(--accent); outline-offset:-2px;}
-.fcell.on .tag{background:var(--accent); color:var(--on-accent);}
-.fcell.over{outline:2px dashed var(--accent); outline-offset:-2px;}
+.fcell.on{outline:3px solid var(--pick); outline-offset:-3px;}
+.fcell.on .tag{background:var(--pick); color:var(--on-pick);}
+.fcell.over{outline:2px dashed var(--pick); outline-offset:-2px;}
 
 /* 얼굴 편집 캔버스 — 비율은 자리에서 온 값을 JS가 인라인으로 넣는다.
    max-height + object-fit 으로 가두지 않는다: 그림이 요소 폭보다 좁아지면서
@@ -1130,7 +1134,7 @@ svg.i{width:15px; height:15px; stroke:currentColor; fill:none; stroke-width:1.8;
 /* 번호표 — 박스 좌상단 모서리의 네모. 사람이 "3번 박스"라고 부르게 한다 */
 .nnum{
   position:absolute; left:0; top:0; min-width:16px; height:16px; padding:0 3px;
-  background:var(--accent); color:var(--on-accent); cursor:pointer;
+  background:var(--pick); color:var(--on-pick); cursor:pointer;
   font:700 12px/16px var(--f-mono); text-align:center; border-radius:4px 0 4px 0;
 }
 .nnum.sm{position:static; border-radius:3px; margin-right:6px; display:inline-block;}
@@ -1261,7 +1265,7 @@ body.tab-extra .keyhint .kh-tab, body.tab-extra .keyhint .kh-slots{display:none;
    그대로 깔려 .cell의 overflow:hidden에 잘려 좌상단만 보인다. contain이라
    셀 비율이 4:3에서 미세하게 어긋나도 사진이 늘어나지 않는다. */
 .cell canvas{width:100%; height:100%; object-fit:contain; display:block;}
-.cell[aria-pressed="true"]{outline:2px solid var(--accent); outline-offset:-2px;}
+.cell[aria-pressed="true"]{outline:3px solid var(--pick); outline-offset:-3px;}
 .cell.void{
   border-style:dashed; border-color:var(--bad); cursor:default;
   display:flex; align-items:center; justify-content:center;
@@ -1271,7 +1275,7 @@ body.tab-extra .keyhint .kh-tab, body.tab-extra .keyhint .kh-slots{display:none;
   position:absolute; top:5px; right:5px; width:17px; height:17px; border-radius:3px;
   background:rgba(8,10,12,.72); color:#cfd8e2; font:700 12px/17px var(--f-mono); text-align:center;
 }
-.cell[aria-pressed="true"] .hk{background:var(--accent); color:var(--on-accent);}
+.cell[aria-pressed="true"] .hk{background:var(--pick); color:var(--on-pick);}
 
 /* 좌측 보드(어두운 --well)와 우측 조작부의 경계를 만든다. --panel2는 두 테마
    모두에서 카드(--panel)보다 한 단 들어가 보이는 값이라 그대로 쓴다. */
