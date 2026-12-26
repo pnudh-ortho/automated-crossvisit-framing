@@ -296,7 +296,7 @@ def test_확정하면_사진만_남는다():
     assert not list(pdir.rglob("*.pptx")), "덱을 만들면 안 된다"
     # 구운 사진은 창 크기 그대로다
     img = cv2.imread(str(next(q for q in pdir.rglob("*.jpg"))))
-    win = M.SLOT_WINDOWS[M.cfg.ppt.slot_names[0]]
+    win = M.TPL.slot_windows[M.cfg.ppt.slot_names[0]]
     ppcm = M.cfg.geometry.export_px_per_cm
     assert img.shape[:2] == (round(win.h * ppcm), round(win.w * ppcm))
     assert client.get(f"/api/fl/review/{sid}").status_code == 410, "세션은 정리된다"
@@ -755,7 +755,7 @@ def test_얼굴_창은_3대4_세로다():
     """검수 캔버스와 저장 해상도가 이 창 하나로 선다."""
     w = FL.FACE_WINDOW
     assert abs(w.w / w.h - 0.75) < 1e-9, (w.w, w.h)
-    assert w.w == next(iter(M.SLOT_WINDOWS.values())).w, "폭은 구내 슬롯과 같다"
+    assert w.w == next(iter(M.TPL.slot_windows.values())).w, "폭은 구내 슬롯과 같다"
     # 화면이 캔버스를 세울 수 있게 세션이 창을 알려준다
     body, fs = _folder_session("얼굴창")
     assert body["face_window"] == {"x": 0.0, "y": 0.0, "w": w.w, "h": w.h}

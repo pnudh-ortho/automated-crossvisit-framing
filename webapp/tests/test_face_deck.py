@@ -108,8 +108,8 @@ def test_derived_editor_preserves_crop_region():
     st = EditorState(dx_px=41.0, dy_px=-27.0, scale=1.22, angle_deg=0.0)
     s.face_editors["4L"] = st
 
-    src_win = M.CASE_ANCHORS["4L"].window
-    dst_win = M.CASE_ANCHORS["10BIG"].window
+    src_win = M.TPL.anchors["4L"].window
+    dst_win = M.TPL.anchors["10BIG"].window
     assert abs(src_win.w / src_win.h - dst_win.w / dst_win.h) < 1e-3, "비율 전제가 깨졌다"
 
     wh = (4000, 3000)
@@ -166,7 +166,7 @@ def test_face_framing_leaves_no_letterbox(monkeypatch=None):
     s.face_frames = {p.id: fake for p in s.photos}       # 모델 대신 합성 예측
     s.face_editors.clear()
 
-    win = M.CASE_ANCHORS["4L"].window
+    win = M.TPL.anchors["4L"].window
     photo = M._photo(s, s.face_slots["4L"])
     bw, bh = cbe(photo.w, photo.h, win)
     need = min_cover_scale(0.0, bw, bh, win)

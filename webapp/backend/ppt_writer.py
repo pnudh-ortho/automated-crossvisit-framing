@@ -13,6 +13,7 @@ python-pptx + lxml deepcopy 사용.
 
 from __future__ import annotations
 
+import io
 import shutil
 from copy import deepcopy
 from pathlib import Path
@@ -199,36 +200,56 @@ def _find_layout_by_name(prs: Presentation, name: str):
     return prs.slide_layouts[0]
 
 
-def _slide_id_list(prs: Presentation):
-    return prs.slides._sldIdLst
+def _copy_rels(src_part, dst_part, el) -> None:
+    """복제한 도형이 가리키는 그림 · 링크를 새 장에 이어 준다.
 
-
-def import_template_slide(dest_prs: Presentation, template_prs: Presentation,
-                          insert_index: int):
+    도형 XML 은 딸린 파일을 번호(rId)로 가리키는데 그 번호는 장마다 따로다. 그대로
+    옮기면 없는 파일이나 엉뚱한 그림을 가리켜 PowerPoint 가 복구를 묻는다.
     """
-    템플릿의 (깨끗한) 첫 슬라이드를 dest_prs로 복제해 insert_index 위치에 삽입.
-    템플릿 슬라이드는 이미지가 없으므로(도형만) 미디어 rel 복사 불필요.
-    반환: 새 slide.
-    """
-    src_slide = template_prs.slides[0]
-    dest_layout = _find_layout_by_name(dest_prs, src_slide.slide_layout.name)
-    new_slide = dest_prs.slides.add_slide(dest_layout)
+    ns = "{http://schemas.openxmlformats.org/officeDocument/2006/relationships}"
+    for node in el.iter():
+        for key, rid in list(node.attrib.items()):
+            rel = src_part.rels.get(rid) if key.startswith(ns) else None
+            if rel is None:
+                continue
+            if rel.is_external:
+                node.set(key, dst_part.relate_to(rel.reltype, rel.target_ref, is_external=True))
+            elif rel.reltype.endswith("/image"):
+                node.set(key, dst_part.get_or_add_image_part(io.BytesIO(rel.target_part.blob))[1])
 
+
+def clone_slide(dest_prs: Presentation, src_slide, insert_index: int | None = None,
+                layout=None, drop: set[str] = frozenset(), background: bool = False):
+    """
+    슬라이드 한 장을 다른 PPT 로 복제한다. insert_index 를 안 주면 맨 뒤.
+
+    layout      바탕으로 쓸 레이아웃. 없으면 같은 이름의 것을 찾는다.
+    drop        옮기지 않을 도형 이름
+    background  원본 장에 칠한 배경까지 옮길까. 끄면 받는 PPT 의 바탕을 따른다.
+    """
+    new_slide = dest_prs.slides.add_slide(
+        layout or _find_layout_by_name(dest_prs, src_slide.slide_layout.name))
     # add_slide가 만든 레이아웃 placeholder들을 제거
     for ph in list(new_slide.placeholders):
         ph._element.getparent().remove(ph._element)
 
-    # 템플릿 도형들을 deepcopy로 복제
-    dst_spTree = new_slide.shapes._spTree
-    for sp in src_slide.shapes:
-        dst_spTree.append(deepcopy(sp._element))
+    def copy(el):
+        new = deepcopy(el)
+        _copy_rels(src_slide.part, new_slide.part, new)
+        return new
 
-    # sldIdLst에서 맨 끝(방금 추가됨) → insert_index로 이동
-    sldIdLst = _slide_id_list(dest_prs)
-    ids = list(sldIdLst)
-    moved = ids[-1]
-    sldIdLst.remove(moved)
-    sldIdLst.insert(insert_index, moved)
+    for sp in src_slide.shapes:
+        if sp.name not in drop:
+            new_slide.shapes._spTree.append(copy(sp._element))
+    bg = src_slide._element.cSld.find(qn("p:bg"))
+    if background and bg is not None:
+        new_slide._element.cSld.insert(0, copy(bg))
+
+    if insert_index is not None:             # 맨 끝(방금 추가됨) → insert_index
+        ids = dest_prs.slides._sldIdLst
+        moved = ids[-1]
+        ids.remove(moved)
+        ids.insert(insert_index, moved)
     return new_slide
 
 

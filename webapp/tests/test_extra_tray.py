@@ -73,7 +73,7 @@ def test_extra_leaves_every_bin_and_shows_in_review(client):
     rev = client.post("/api/register/{}".format(sid), json={}).json()["review"]
     assert rev["extra"] == [pid]
     assert rev["extra_editors"] == {pid: {"dx": 0.0, "dy": 0.0, "scale": 1.0, "angle": 0.0}}
-    win = main.SLOT_WINDOWS["SLOT_FRONT"]
+    win = main.TPL.slot_windows["SLOT_FRONT"]
     assert rev["extra_window"] == {"w": win.w, "h": win.h}
     # 슬롯 다섯은 그대로다 — EXTRA 는 자리를 뺏지 않는다
     assert rev["missing"] == []
@@ -167,7 +167,7 @@ def test_commit_bakes_extras_into_the_same_transaction(client):
     assert out.exists()
 
     # 구운 것은 편집기 값 그대로, 반전 없이, 정면 창 크기다
-    win = main.SLOT_WINDOWS["SLOT_FRONT"]
+    win = main.TPL.slot_windows["SLOT_FRONT"]
     ppcm = main.cfg.geometry.export_px_per_cm
     got = cv2.imread(str(out))
     want = Cr.render_window(src, win, EditorState(40, -25, 1.3, 6), False, ppcm, main.PPC,

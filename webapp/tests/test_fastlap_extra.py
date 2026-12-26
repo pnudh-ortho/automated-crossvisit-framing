@@ -132,7 +132,7 @@ def test_검수_JSON_은_본편과_같은_열쇠를_싣는다():
     rev = client.get(f"/api/fl/review/{s.id}").json()["review"]
     assert rev["extra"] == [pid]
     assert rev["extra_editors"] == {pid: IDENT}
-    win = M.SLOT_WINDOWS["SLOT_FRONT"]
+    win = M.TPL.slot_windows["SLOT_FRONT"]
     assert rev["extra_window"] == {"w": win.w, "h": win.h}
     # 본편의 검수 JSON 과 한 조각 — 열쇠가 갈라지면 화면이 두 벌 필요해진다
     assert {k: rev[k] for k in ("extra", "extra_editors", "extra_window", "extra_windows", "extra_shapes")} \
@@ -224,7 +224,7 @@ def test_이미_있는_이름은_사람에게_묻는다():
 # ── 확정 ─────────────────────────────────────────────────────────────────────
 def _bake_check(out, src, st):
     """구운 것은 편집기 값 그대로, 반전 없이, 정면 창 크기다."""
-    win = M.SLOT_WINDOWS["SLOT_FRONT"]
+    win = M.TPL.slot_windows["SLOT_FRONT"]
     ppcm = M.cfg.geometry.export_px_per_cm
     got = cv2.imread(str(out))
     want = Cr.render_window(src, win, st, False, ppcm, M.PPC,

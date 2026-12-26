@@ -178,7 +178,7 @@ def test_commit_inserts_photos_exactly_in_their_slots():
 
         prs = T.load_presentation(d / N.ppt_filename(ids, M.cfg.naming.ppt_pattern))
         import case_deck as CD
-        cross = prs.slides[CD.cross_slide_index(prs)] if M.CASE_ANCHORS else prs.slides[0]
+        cross = prs.slides[len(prs.slides) - 1] if M.TPL.anchors else prs.slides[0]
         pics = {sh.name: sh for sh in cross.shapes
                 if sh.name.startswith(M.W.PHOTO_NAME_PREFIX)}
         assert pics, "사진이 하나도 안 들어갔다"

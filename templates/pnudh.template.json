@@ -1,0 +1,55 @@
+{
+  "format": 1,
+  "id": "pnudh",
+  "name": "부산대치과병원 교정과",
+  "base": "case_template.pptx",
+  "slides": [
+    {"slide": 1, "use": "first", "cells": [
+      {"id": "1.hospital", "tag": "line", "prefix": "Hospital No.", "text": " {hospital_id}"},
+      {"id": "1.case", "tag": "line", "prefix": "Case No.", "text": " {ortho_id}"},
+      {"id": "1.name", "tag": "line", "prefix": "Pt. name :", "text": " {name} ({sex}/{age})"},
+      {"id": "1.cc", "tag": "line", "prefix": "C/C :", "text": " {cc}"}]},
+    {"slide": 2, "use": "first"},
+    {"slide": 3, "use": "first"},
+    {"slide": 4, "use": "first", "label": "정면뷰", "covers": true, "cells": [
+      {"id": "4L", "tag": "face.1", "shape": "그림 2", "pos": "L"},
+      {"id": "4R", "tag": "face.2", "shape": "그림 6", "pos": "R"}]},
+    {"slide": 5, "use": "first", "label": "45도뷰", "covers": true, "cells": [
+      {"id": "5L", "tag": "face.4", "shape": "그림 2", "pos": "L"},
+      {"id": "5R", "tag": "face.5", "shape": "그림 6", "pos": "R"}]},
+    {"slide": 6, "use": "first", "label": "측면뷰", "covers": true, "cells": [
+      {"id": "6L", "tag": "face.6", "shape": "그림 2", "pos": "L"},
+      {"id": "6R", "tag": "face.7", "shape": "그림 6", "pos": "R"}]},
+    {"slide": 7, "use": "first", "cells": [
+      {"id": "7C", "tag": "face.3", "shape": "그림 4", "pos": "C"}]},
+    {"slide": 8, "use": "first", "cells": [
+      {"id": "8C", "tag": "face.8", "shape": "그림 4", "pos": "C"}]},
+    {"slide": 9, "use": "first", "cells": [
+      {"id": "9C", "tag": "face.9", "shape": "그림 4", "pos": "C"}]},
+    {"slide": 10, "use": "first", "label": "분석", "cells": [
+      {"id": "10BIG", "tag": "face.1", "shape": "그림 4", "pos": "BIG"}]},
+    {"slide": 11, "use": "first", "label": "분석", "cells": [
+      {"id": "11BIG", "tag": "face.1", "shape": "그림 4", "pos": "BIG"}]},
+    {"slide": 12, "use": "first", "cells": [
+      {"id": "12FULL", "tag": "io.front", "shape": "내용 개체 틀 2", "pos": "FULL"}]},
+    {"slide": 13, "use": "first", "cells": [
+      {"id": "13FULL", "tag": "io.right", "shape": "내용 개체 틀 2", "pos": "FULL"}]},
+    {"slide": 14, "use": "first", "cells": [
+      {"id": "14FULL", "tag": "io.left", "shape": "내용 개체 틀 2", "pos": "FULL"}]},
+    {"slide": 15, "use": "first", "cells": [
+      {"id": "15FULL", "tag": "io.upper", "shape": "내용 개체 틀 2", "pos": "FULL"}]},
+    {"slide": 16, "use": "first", "cells": [
+      {"id": "16FULL", "tag": "io.lower", "like": "15FULL", "pos": "FULL"}]},
+    {"slide": 1, "use": "visit", "file": "intraoral_template.pptx", "cells": [
+      {"id": "SLOT_FRONT", "tag": "io.front", "shape": "SLOT_FRONT"},
+      {"id": "SLOT_LEFT", "tag": "io.right", "shape": "SLOT_LEFT"},
+      {"id": "SLOT_RIGHT", "tag": "io.left", "shape": "SLOT_RIGHT"},
+      {"id": "SLOT_UPPER", "tag": "io.upper", "shape": "SLOT_UPPER"},
+      {"id": "SLOT_LOWER", "tag": "io.lower", "shape": "SLOT_LOWER"},
+      {"id": "NOTE_DATE", "tag": "note", "box": [0.4, 0.4, 7.22, 0.9], "size_pt": 15, "color": "FFFFFF"},
+      {"id": "NOTE_SOAP", "tag": "note", "box": [0.15, 1.53, 8.12, 3.11], "size_pt": 12, "color": "FFFFFF"},
+      {"id": "NOTE_STATUS", "tag": "note", "box": [17.05, 0.63, 8.2, 5.28], "size_pt": 15, "color": "FFFF00"},
+      {"id": "NOTE_LL", "tag": "note", "box": [0.15, 12.87, 8.2, 6.0], "size_pt": 14, "color": "FFFFFF"},
+      {"id": "NOTE_NEXT", "tag": "note", "box": [17.05, 12.87, 8.2, 6.0], "size_pt": 14, "color": "FFFFFF"}]}
+  ]
+}

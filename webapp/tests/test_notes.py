@@ -107,14 +107,14 @@ def test_free_note_fields_are_gone(sid):
         assert r.status_code == 400, (k, r.text)
 
 
-@pytest.mark.skipif(not M.CASE_ANCHORS, reason="케이스 양식이 없습니다")
+@pytest.mark.skipif(not M.TPL.anchors, reason="케이스 양식이 없습니다")
 def test_commit_writes_notes_onto_cross_slide(sid, patient):
     client.post("/api/notes", json={"session_id": sid,
                                     "values": {"tx_period": "0 month"}})
     assert client.post(f"/api/commit/{sid}?allow_missing=true").status_code == 200
 
     prs = T.load_presentation(patient / N.ppt_filename(IDS, M.cfg.naming.ppt_pattern))
-    cross = prs.slides[CD.cross_slide_index(prs)]
+    cross = prs.slides[len(prs.slides) - 1]
     # 자유 기입 상자는 만들어지되 앱이 글을 넣지 않는다
     assert CD.get_note_text(cross, CD.NOTE_SOAP) == ""
     status = CD.get_note_text(cross, CD.NOTE_STATUS)
@@ -123,7 +123,7 @@ def test_commit_writes_notes_onto_cross_slide(sid, patient):
     assert "초진" in CD.get_note_text(cross, CD.NOTE_DATE)
 
 
-@pytest.mark.skipif(not M.CASE_ANCHORS, reason="케이스 양식이 없습니다")
+@pytest.mark.skipif(not M.TPL.anchors, reason="케이스 양식이 없습니다")
 def test_untouched_notes_start_empty(sid, patient):
     """한 칸도 안 채우면 빈 칸으로 남는다.
 
@@ -134,7 +134,7 @@ def test_untouched_notes_start_empty(sid, patient):
     """
     assert client.post(f"/api/commit/{sid}?allow_missing=true").status_code == 200
     prs = T.load_presentation(patient / N.ppt_filename(IDS, M.cfg.naming.ppt_pattern))
-    cross = prs.slides[CD.cross_slide_index(prs)]
+    cross = prs.slides[len(prs.slides) - 1]
     assert (CD.get_note_text(cross, CD.NOTE_NEXT) or "").strip() == ""
     # 다섯 칸이 모두 만들어져 있어야 한다 — 적을 곳이 없으면 노트가 사라진다
     names = {sh.name for sh in cross.shapes}
@@ -157,13 +157,13 @@ def test_note_order_is_the_screen_numbering():
     assert CD.NOTE_ORDER == [CD.NOTE_DATE, CD.NOTE_SOAP, CD.NOTE_STATUS,
                              CD.NOTE_LL, CD.NOTE_NEXT]
     # 화면이 붙이는 번호와 같은 순서로 위치도 내려간다
-    assert list(M.NOTE_BOXES) == CD.NOTE_ORDER, list(M.NOTE_BOXES)
+    assert list(M.TPL.note_boxes) == CD.NOTE_ORDER, list(M.TPL.note_boxes)
     print("PASS 번호 순서 =", " ".join(f"{i}.{k}" for i, k in enumerate(CD.NOTE_ORDER, 1)))
 
 
 def test_lower_left_box_has_a_place_even_though_template_lacks_it():
     """④는 양식에 도형이 없다 — 그래도 화면에 자리를 알려 줘야 고칠 수 있다."""
-    r = M.NOTE_BOXES[CD.NOTE_LL]
+    r = M.TPL.note_boxes[CD.NOTE_LL]
     assert r["w"] > 0 and r["h"] > 0
     # 십자뷰 좌하단 칸(MASK_R3_L: 0,12.72 8.50x6.30) 안에 들어가야 한다
     assert r["x"] >= 0 and r["y"] >= 12.72 - 0.01
@@ -176,7 +176,7 @@ def test_add_note_box_creates_a_real_textbox():
     from pptx import Presentation
     prs = Presentation()
     slide = prs.slides.add_slide(prs.slide_layouts[6])
-    assert CD.add_note_box(slide, CD.NOTE_LL, CD.NOTE_LL_WINDOW)
+    assert CD.add_note_box(slide, CD.NOTE_LL, M.TPL.note_boxes[CD.NOTE_LL])
     made = [sh for sh in slide.shapes if sh.name == CD.NOTE_LL]
     assert len(made) == 1, made
     assert made[0].has_text_frame and made[0].text_frame.text == ""
@@ -325,8 +325,8 @@ def test_수제_덱의_기간_상자도_읽는다():
 def test_슬라이드가_같으면_자리표가_그대로다():
     import case_deck as CD
 
-    ref = M.CASE_SLIDE_CM
-    for win in (M.NOTE_BOXES or {}).values():
+    ref = M.TPL.slide_cm
+    for win in (M.TPL.note_boxes or {}).values():
         got = CD.anchored_window(win, ref, ref)
         assert (got["x"], got["y"]) == (win["x"], win["y"])
 
@@ -334,9 +334,9 @@ def test_슬라이드가_같으면_자리표가_그대로다():
 def test_작은_덱에서는_모서리_여백을_지킨다():
     import case_deck as CD
 
-    ref = M.CASE_SLIDE_CM
+    ref = M.TPL.slide_cm
     now = (ref[0] - 0.534, ref[1] - 0.534)
-    for name, win in (M.NOTE_BOXES or {}).items():
+    for name, win in (M.TPL.note_boxes or {}).items():
         got = CD.anchored_window(win, ref, now)
         assert got["x"] + got["w"] <= now[0] + 1e-6, name    # 오른쪽으로 안 넘친다
         assert got["y"] + got["h"] <= now[1] + 1e-6, name    # 아래로도

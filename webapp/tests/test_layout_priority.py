@@ -44,7 +44,7 @@ def _template_windows():
     """템플릿을 열어 (프레젠테이션, 슬롯 창)을 준다. 매 테스트마다 새로 연다."""
     import config as C
     cfg = C.load_config()
-    prs = T.load_presentation(cfg.resolve(cfg.paths.template_pptx))
+    prs = T.load_presentation(cfg.resolve("../templates/intraoral_template.pptx"))
     return prs, T.slot_windows(prs.slides[0], SLOTS)
 
 
@@ -101,13 +101,13 @@ def test_layout_from_ppt_prefers_last_photo_slide(tmp_path):
         W.place_photo_in_window(first, slot, early[slot], img, wh)
 
     # 두 번째 차수 슬라이드 — 레이아웃이 살짝 달라졌다
-    second = W.import_template_slide(prs, M.TEMPLATE_PRS, len(prs.slides._sldIdLst))
+    second = W.clone_slide(prs, M.TPL.source_slides("visit")[0][2])
     late = _shifted(base, dx=0.15, dy=0.40, shrink=0.05)
     for slot in SLOTS:
         W.place_photo_in_window(second, slot, late[slot], img, wh)
 
     # 세 번째 — 앵커만 있고 사진은 없다. 기준이 되면 안 된다.
-    W.import_template_slide(prs, M.TEMPLATE_PRS, len(prs.slides._sldIdLst))
+    W.clone_slide(prs, M.TPL.source_slides("visit")[0][2])
 
     out = tmp_path / "patient.pptx"
     prs.save(str(out))
@@ -129,5 +129,5 @@ def test_layout_from_ppt_falls_back_to_template(tmp_path):
 
     got = M._layout_from_ppt(T.load_presentation(out))
     for slot in SLOTS:
-        assert abs(got[slot].x - M.SLOT_WINDOWS[slot].x) < 1e-6, slot
-        assert abs(got[slot].h - M.SLOT_WINDOWS[slot].h) < 1e-6, slot
+        assert abs(got[slot].x - M.TPL.slot_windows[slot].x) < 1e-6, slot
+        assert abs(got[slot].h - M.TPL.slot_windows[slot].h) < 1e-6, slot

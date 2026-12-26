@@ -16,11 +16,10 @@ from pydantic import BaseModel, Field
 
 class Paths(BaseModel):
     root: str
-    template_pptx: str
+    # PPT 양식(태그 파일). PPT 는 그 파일이 가리킨다 — backend/deck_template.py
+    deck_template: str = "../templates/pnudh.template.json"
     models_dir: str
     log_file: str
-    # 케이스 프레젠테이션 양식. 없으면 초진도 십자뷰 한 장짜리로 만든다.
-    case_template_pptx: str | None = None
 
 
 class NamingCfg(BaseModel):
@@ -128,36 +127,6 @@ class NotesCfg(BaseModel):
     date_pt_except: list[str] = []
 
 
-class PatientInfoCfg(BaseModel):
-    """양식 첫 슬라이드(환자정보)를 환자 정보로 채우는 규칙.
-
-    줄 전체를 갈아끼우지 않고 **머리말 뒤만** 채운다 — 양식의 글꼴·줄간격·
-    문단 서식을 그대로 살리기 위해서다. 머리말은 양식에 적힌 글자 그대로 적는다.
-    """
-    enabled: bool = False
-    slide_no: int = 1
-    # 머리말 → 그 뒤에 붙일 서식. {name} {hospital_id} {ortho_id} 와
-    # notes.fields 의 칸(예: {sex} {age})을 쓸 수 있다.
-    # 쓰이는 칸이 모두 비면 그 줄은 양식 그대로 둔다(안내 문구를 지우지 않는다).
-    lines: dict[str, str] = {}
-
-
-class CaseDeckCfg(BaseModel):
-    """초진 덱 구성. 좌표는 담지 않는다 — 양식의 도형 기하에서 읽는다."""
-    enabled: bool = False
-    keep_slides: int = 16
-    note_slide_no: int = 30
-    face_slides: list[int] = []
-    big_slides: list[int] = []
-    slide_labels: dict[int, str] = {}   # 화면 안내용 (PPT에는 안 쓰인다)
-    # 촬영순으로 세운 얼굴 사진이 들어갈 자리 순서 ("4L", "7C" …).
-    # 비우면 자동 배치를 하지 않고 종전처럼 사람이 전부 고른다.
-    face_auto_order: list[str] = []
-    # 검수 판에 양식의 검은 띠를 그려 줄 슬라이드 (사진이 실제로 가리는 곳만)
-    mask_slides: list[int] = []
-    intraoral_slides: dict[str, int] = {}
-
-
 class PerfCfg(BaseModel):
     """성능 손잡이. 없는 config.yaml 이면 전부 자동으로 산다."""
     # 슬롯별 정합/프레이밍 동시 실행 수. 0 = 자동(min(3, cpu//2)).
@@ -179,9 +148,7 @@ class Config(BaseModel):
     geometry: Geometry
     ppt: PptCfg
     perf: PerfCfg = PerfCfg()
-    case_deck: CaseDeckCfg = CaseDeckCfg()
     notes: NotesCfg = NotesCfg()
-    patient_info: PatientInfoCfg = PatientInfoCfg()
 
     # config.yaml의 디렉토리 (상대경로 해석 기준). 직렬화 제외.
     base_dir: Path = Field(default=Path("."), exclude=True)

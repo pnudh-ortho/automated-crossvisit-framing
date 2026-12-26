@@ -40,7 +40,7 @@ def make_asym_image(path, size=(1600, 1200)):
 def test_cover_fit_reconstruction_matches_original():
     cfg = C.load_config()
     OUT.mkdir(parents=True, exist_ok=True)
-    tmpl = cfg.resolve(cfg.paths.template_pptx)
+    tmpl = cfg.resolve("../templates/intraoral_template.pptx")
     prs = T.load_presentation(tmpl)
     wins = T.slot_windows(prs.slides[0], cfg.ppt.slot_names)
     Rd.set_slot_windows(wins)
@@ -76,7 +76,7 @@ def test_cover_fit_reconstruction_matches_original():
 def test_rotated_reconstruction_runs_and_shapes():
     """회전·이동 배치도 오류 없이 창 크기로 복원되는지(스모크)."""
     cfg = C.load_config()
-    tmpl = cfg.resolve(cfg.paths.template_pptx)
+    tmpl = cfg.resolve("../templates/intraoral_template.pptx")
     prs = T.load_presentation(tmpl)
     wins = T.slot_windows(prs.slides[0], cfg.ppt.slot_names)
     Rd.set_slot_windows(wins)

@@ -1,35 +1,13 @@
 """
-케이스 덱 조립 (초진)
+슬라이드 위의 글 상자와 도형 — 노트 칸, 환자정보 줄, 수제 PPT 에서 물려받은 상자.
 
-초진 PPT는 template.pptx(케이스 프레젠테이션 양식)를 바탕으로 만든다.
-좌표는 하드코딩하지 않는다 — template.py와 같은 원칙으로, 템플릿에 이미 놓여
-있는 '자리 잡는 도형'(사진 플레이스홀더 / 내용 개체 틀)의 기하를 읽어 앵커로 쓴다.
-템플릿에서 사진 크기를 옮기면 코드 수정 없이 따라간다.
-
-템플릿 구조 (25.40 x 19.05 cm, 30장):
-    1        환자정보 (빈 양식)
-    2, 3     Cc.Dx. / Tx.  — 완전히 빈 슬라이드. 사용자가 스크린샷을 붙여넣는다.
-    4, 5, 6  사진 2장 좌/우           앵커: PICTURE 2개
-    7, 8, 9  사진 1장 중앙            앵커: PICTURE 1개
-    10, 11   사진 1장 (위아래로 큰)   앵커: 큰 PICTURE. tracing 선·격자표는 남긴다.
-    12~16    구내 개별 1장씩          앵커: 내용 개체 틀 (전면)
-    17~29    타 환자의 실제 진료기록  — 버린다.
-    30       빈 노트 슬라이드         십자뷰의 원본으로 재사용한다.
-
-조립 결과 (초진):
-    1~16 은 템플릿 그대로, 17 = 십자뷰(구내 5슬롯) + 노트 텍스트박스.
-    십자뷰 도형(SLOT_*, MASK_*)은 기존 십자 템플릿에서 복제해 30번 슬라이드에 얹는다.
-    두 템플릿은 슬라이드 크기가 같고, 십자뷰의 MASK_R1_L / MASK_R1_R 이 덮던
-    좌·우 상단 코너가 정확히 노트 텍스트박스 자리다.
+어느 장에 무엇이 들어가는지는 여기서 모른다. 그건 양식(`deck_template`)이 정한다.
 """
 
 from __future__ import annotations
 
 from copy import deepcopy
-from dataclasses import dataclass
-from pathlib import Path
 import re
-import shutil
 
 from lxml import etree
 from pptx import Presentation
@@ -37,135 +15,20 @@ from pptx.dml.color import RGBColor
 from pptx.oxml.ns import qn
 from pptx.util import Emu, Pt
 
-from coords import EMU_PER_CM, WindowCm, emu_to_cm
-from template import load_presentation
+from coords import EMU_PER_CM
 
 
-# 노트 텍스트박스 — 템플릿의 30번 슬라이드에 있는 도형 이름 그대로.
-# 위치로 구분한다: 이름이 '내용 개체 틀 2'로 겹치기 때문.
-NOTE_DATE = "NOTE_DATE"      # ① 좌상단 (0.40, 0.40)  "24.08.12 (초진 A)"
-NOTE_SOAP = "NOTE_SOAP"      # ② ① 아래 (0.15, 1.53)  진단 목록 또는 s)/p)
-NOTE_STATUS = "NOTE_STATUS"  # ③ 우상단 (17.44, 0.63) 와이어 + Tx./Rx./App. Period
-NOTE_LL = "NOTE_LL"          # ④ 좌하단 (양식에 없다 — 우리가 만든다)
-NOTE_NEXT = "NOTE_NEXT"      # ⑤ 우하단 (16.88, 12.5) n) 다음 계획
+# 노트 칸의 이름. 자리와 글꼴은 양식이 정한다.
+NOTE_DATE = "NOTE_DATE"      # ① 날짜 · 차수  "24.08.12 (초진 A)"
+NOTE_SOAP = "NOTE_SOAP"      # ② 진단 목록 또는 s)/p)
+NOTE_STATUS = "NOTE_STATUS"  # ③ 와이어 + Tx./Rx./App. Period
+NOTE_LL = "NOTE_LL"          # ④ 자유 기입
+NOTE_NEXT = "NOTE_NEXT"      # ⑤ n) 다음 계획
 
 # 화면에 붙는 번호 순서. 사람이 "3번 박스"라고 부를 수 있게 한 곳에 못박는다.
 NOTE_ORDER = [NOTE_DATE, NOTE_SOAP, NOTE_STATUS, NOTE_LL, NOTE_NEXT]
-# 노트 칸 다섯의 자리(cm)와 글꼴. **양식에서 실측한 값**이다.
-#
-# 예전에는 양식의 빈 노트 슬라이드에서 도형을 옮겨오고, 거기 없는 칸(s)/p))은
-# **진료기록이 있는 슬라이드에서 복제**했다. 그래서 양식이 남의 진료기록 13장을
-# 좌표 하나 때문에 들고 다녀야 했다 (24.08~26.04 실제 경과). 그 파일이 배포되면
-# 링크를 가진 사람이 그 기록을 받는다.
-#
-# 필요한 것은 좌표와 글꼴뿐이므로 여기 적는다. 양식은 앞 16장(진료 서식)만 남는다.
-# 값을 바꾸면 결과물과 화면 오버레이가 함께 움직인다 — 둘 다 여기를 읽는다.
-NOTE_WINDOWS = {
-    # 날짜/차수는 (0.40, 0.40) 고정 — 재진은 사람이 만든 PPT의 박스를 그대로
-    # 쓰는데 사람마다 자리가 조금씩 달랐다. 초진(여기)과 재진(_write_visit_label
-    # 이 기존 박스를 이 좌표로 옮긴다)이 같은 자리를 쓰도록 통일한다 (2026-08-12).
-    NOTE_DATE:   {"x":  0.40, "y":  0.40, "w":  7.22, "h": 0.90,
-                  "size_pt": 15.0, "color": "FFFFFF", "bold": False},
-    NOTE_SOAP:   {"x":  0.15, "y":  1.53, "w":  8.12, "h": 3.11,
-                  "size_pt": 12.0, "color": "FFFFFF", "bold": False},
-    # 양식 원본은 17.44,0.63 에 8.41 폭이라 우측이 0.45cm 삐져나갔다.
-    # 우상단 영역(MASK_R1_R 16.90,0.03 8.50x6.30) 안으로 넣는다.
-    NOTE_STATUS: {"x": 17.05, "y":  0.63, "w":  8.20, "h": 5.28,
-                  "size_pt": 15.0, "color": "FFFF00", "bold": False},
-    # ── 아래 두 칸은 십자뷰의 빈 영역을 **꽉 채운다** ──────────────────
-    # 십자뷰는 3×3 인데 아래 줄의 좌·우가 비어 있다 (가운데만 SLOT_LOWER):
-    #     MASK_R3_L   0.00, 12.72  8.50×6.30      MASK_R3_R  16.90, 12.72  8.50×6.30
-    # 양식의 NOTE_NEXT 는 16.88,12.58 에 12.93×1.11 이라 **가로가 슬라이드 밖으로
-    # 4.4cm 나가고** 세로는 1.11cm 뿐이었다. 좌하단은 애초에 양식에 도형이 없었다.
-    # 둘을 대칭으로 맞춰 영역을 채운다 — 마스크 경계에 0.15cm 여백만 둔다.
-    NOTE_LL:     {"x":  0.15, "y": 12.87, "w":  8.20, "h": 6.00,
-                  "size_pt": 14.0, "color": "FFFFFF", "bold": False},
-    NOTE_NEXT:   {"x": 17.05, "y": 12.87, "w":  8.20, "h": 6.00,
-                  "size_pt": 14.0, "color": "FFFFFF", "bold": False},
-}
-NOTE_LL_WINDOW = NOTE_WINDOWS[NOTE_LL]      # 옛 이름 유지
 
-
-def apply_note_sizes(sizes: dict) -> None:
-    """설정의 노트 글자 크기를 상수에 반영 — 화면 오버레이와 생성이 함께 따라온다."""
-    for k, v in (sizes or {}).items():
-        if k in NOTE_WINDOWS and v:
-            NOTE_WINDOWS[k]["size_pt"] = float(v)
-
-_PICTURE = 13
-_PLACEHOLDER = 14
-
-
-@dataclass(frozen=True)
-class Anchor:
-    """사진이 들어갈 자리. window는 cm, shape_name은 템플릿의 원래 도형 이름."""
-    slide: int          # 1-based 슬라이드 번호
-    pos: str            # "L" | "R" | "C" | "BIG" | "FULL"
-    window: WindowCm
-    shape_name: str
-
-
-def _win(shape) -> WindowCm:
-    return WindowCm(x=emu_to_cm(shape.left), y=emu_to_cm(shape.top),
-                    w=emu_to_cm(shape.width), h=emu_to_cm(shape.height))
-
-
-def read_photo_anchors(prs: Presentation, slide_no: int) -> list[Anchor]:
-    """
-    한 슬라이드의 사진 앵커를 읽는다.
-
-    사진 플레이스홀더(PICTURE)가 있으면 그것을, 없으면 내용 개체 틀을 앵커로 쓴다.
-    좌/우 구분은 x좌표 순서로 정한다 — 도형 이름에 의미가 없기 때문이다.
-
-    사진이 여러 장이어도 좌우로 갈라져 있을 때만 두 자리로 본다. 슬라이드 10·11처럼
-    같은 자리에 겹쳐 있는 경우는 한 자리다 — 겹친 장수는 원본 케이스의 흔적일 뿐이라
-    가장 큰 것 하나만 남긴다.
-    """
-    slide = prs.slides[slide_no - 1]
-    pics = [sh for sh in slide.shapes if sh.shape_type == _PICTURE]
-
-    if pics:
-        pics.sort(key=lambda s: (s.left, s.top))
-        first, last = pics[0], pics[-1]
-        split = len(pics) >= 2 and (first.left + first.width) <= last.left + Emu(1)
-        if split:
-            return [Anchor(slide_no, "L", _win(first), first.name),
-                    Anchor(slide_no, "R", _win(last), last.name)]
-        p = max(pics, key=lambda s: (s.width or 0) * (s.height or 0))
-        # 슬라이드 높이를 거의 다 채우면 '위아래로 큰' 자리로 본다.
-        big = emu_to_cm(p.height) >= emu_to_cm(prs.slide_height) * 0.95
-        return [Anchor(slide_no, "BIG" if big else "C", _win(p), p.name)]
-
-    phs = [sh for sh in slide.shapes if sh.shape_type == _PLACEHOLDER]
-    if phs:
-        ph = max(phs, key=lambda s: (s.width or 0) * (s.height or 0))
-        return [Anchor(slide_no, "FULL", _win(ph), ph.name)]
-    return []
-
-
-def read_deck_anchors(prs: Presentation, face_slides: list[int],
-                      big_slides: list[int], intraoral_slides: list[int]) -> dict:
-    """
-    덱 전체의 앵커 표. {(slide, pos): Anchor}
-
-    구내 슬라이드 중에는 자리 잡는 도형이 아예 없는 것도 있다(격자표만 있는 슬라이드).
-    그때는 바로 앞 구내 슬라이드의 창을 물려받는다 — 같은 크기로 놓이는 자리들이라
-    슬라이드마다 빈 도형을 넣어 두라고 템플릿에 요구하지 않는다.
-    """
-    out: dict[tuple[int, str], Anchor] = {}
-    for n in list(face_slides) + list(big_slides):
-        for a in read_photo_anchors(prs, n):
-            out[(a.slide, a.pos)] = a
-
-    inherited: WindowCm | None = None
-    for n in intraoral_slides:
-        found = read_photo_anchors(prs, n)
-        if found:
-            inherited = found[0].window
-            out[(found[0].slide, found[0].pos)] = found[0]
-        elif inherited is not None:
-            out[(n, "FULL")] = Anchor(n, "FULL", inherited, "(상속)")
-    return out
+_P14 = "{http://schemas.microsoft.com/office/powerpoint/2010/main}"
 
 
 # ── 슬라이드 삭제 ─────────────────────────────────────────────────────────────
@@ -180,6 +43,11 @@ def drop_slides(prs: Presentation, keep: set[int]) -> None:
             continue
         prs.part.drop_rel(sldId.rId)
         sldIdLst.remove(sldId)
+        # 구역(section) 목록도 장을 번호로 가리킨다 — 남겨 두면 PowerPoint 가 복구를 묻는다
+        for ref in prs.element.iter(_P14 + "sldId"):
+            if ref.get("id") == sldId.get("id"):
+                ref.getparent().remove(ref)
+                break
 
 
 # ── 노트 텍스트박스 ───────────────────────────────────────────────────────────
@@ -222,45 +90,11 @@ def _run_font(shape) -> dict:
     return {"size_pt": None, "color": None, "bold": False}
 
 
-def note_box_windows(prs: Presentation = None, note_slide_no: int = 0,
-                     donor_slides=None) -> dict[str, dict]:
-    """노트 칸 다섯의 위치·크기·글꼴. 화면 오버레이가 결과물과 같아 보이게 하는 값.
-
-    `NOTE_WINDOWS` 를 그대로 돌려준다 — 결과물도 같은 상수로 만들어지므로 화면과
-    슬라이드가 어긋날 수 없다. 예전에는 양식 슬라이드를 뒤져 좌표를 재고, 화면과
-    결과물이 각각 그 일을 했다. 인자는 옛 호출부 호환용이다.
-    """
-    return {k: {**v, "font": {"size_pt": v["size_pt"], "color": v["color"],
-                              "bold": v["bold"]}}
-            for k, v in NOTE_WINDOWS.items()}
-
-
-def ensure_note_boxes(prs: Presentation, cross_slide, donor_slides=None) -> list[str]:
-    """노트 박스 5종(`NOTE_ORDER`)이 모두 있도록 **좌표로 만든다**.
-
-    예전에는 양식 슬라이드에서 도형을 복제했다. 그러려면 양식이 그 칸을 가진
-    진료기록 슬라이드를 들고 있어야 했고, 그 기록이 배포 파일에 실려 나갔다.
-    좌표와 글꼴은 `NOTE_WINDOWS` 에 실측해 두었으므로 복제할 이유가 없다.
-
-    `donor_slides` 는 옛 호출부 호환용이며 쓰이지 않는다.
-    """
-    have = {sh.name for sh in cross_slide.shapes}
-    added: list[str] = []
-    for want in NOTE_ORDER:
-        if want in have:
-            continue
-        w = NOTE_WINDOWS[want]
-        if add_note_box(cross_slide, want, w, size_pt=w["size_pt"],
-                        color_rgb=w["color"], bold=w["bold"]):
-            added.append(want)
-    return added
-
-
 def pin_shape(slide, name: str, x_cm: float, y_cm: float) -> bool:
     """이름이 맞는 도형을 지정 좌표(cm)로 옮긴다.
 
     재진의 날짜/차수 박스는 사람이 만든 PPT 에서 오므로 자리가 제각각이다 —
-    쓸 때마다 초진과 같은 자리로 고정한다 (`NOTE_WINDOWS[NOTE_DATE]` 주석 참조).
+    쓸 때마다 초진과 같은 자리로 고정한다.
     """
     for sh in slide.shapes:
         if sh.name == name:
@@ -483,7 +317,7 @@ def add_note_boxes_from_layout(slide, layout: dict[str, dict],
                                skip: set[str] = frozenset(),
                                ref_cm: tuple[float, float] | None = None,
                                slide_cm: tuple[float, float] | None = None) -> list[str]:
-    """자리표(`note_box_windows` 가 양식에서 읽어 둔 것)대로 빠진 노트 칸을 만든다.
+    """자리표(`DeckTemplate.note_boxes`)대로 빠진 노트 칸을 만든다.
 
     재진 슬라이드는 십자뷰 양식에서 임포트되는데 거기엔 노트 칸이 아예 없다 —
     그대로 두면 이번 차수에 적은 노트가 갈 곳이 없어 조용히 사라진다.
@@ -698,70 +532,3 @@ def get_note_text(slide, box_name: str) -> str | None:
         if sh.name == box_name and sh.has_text_frame:
             return sh.text_frame.text
     return None
-
-
-# ── 십자뷰 슬라이드 조립 ──────────────────────────────────────────────────────
-def graft_cross_view(note_slide, cross_prs: Presentation,
-                     drop_shape_names: set[str] = frozenset()) -> None:
-    """
-    십자 템플릿(구내 5슬롯)의 도형들을 노트 슬라이드 위에 복제해 얹는다.
-
-    십자 템플릿 슬라이드에는 이미지가 없고 도형뿐이라 미디어 관계 복사가 필요 없다
-    (ppt_writer.import_template_slide와 같은 전제).
-    노트 텍스트박스가 이미 날짜를 들고 있으므로 십자 템플릿의 INFO_BOX 등
-    겹치는 도형은 drop_shape_names로 걸러낸다.
-    """
-    src = cross_prs.slides[0]
-    spTree = note_slide.shapes._spTree
-    for sp in src.shapes:
-        if sp.name in drop_shape_names:
-            continue
-        spTree.append(deepcopy(sp._element))
-
-
-def build_first_visit_deck(case_template: str | Path, cross_template: str | Path,
-                           dest_path: str | Path, keep_slides: int,
-                           note_slide_no: int = 0,
-                           cross_drop_shapes: set[str] = frozenset()) -> Presentation:
-    """초진 덱을 만든다 — **케이스 양식 + 십자뷰 양식**.
-
-    1) 케이스 양식을 복사 (원본 무손상)
-    2) `keep_slides` 뒤가 있으면 버린다 (옛 30장짜리 양식 호환)
-    3) 십자뷰가 얹힐 **빈 슬라이드를 새로 추가**한다
-    4) 십자뷰 도형을 얹고 노트 칸 다섯을 좌표로 만든다
-
-    예전에는 양식 안의 '빈 노트 슬라이드'를 옮겨와 바탕으로 쓰고, s)/p) 칸은
-    진료기록 슬라이드에서 복제했다. 배포 파일에 남의 진료기록이 실려 나가는
-    원인이었다. 이제 양식은 앞 16장만 있으면 된다.
-
-    `note_slide_no` 는 옛 호출부 호환용이며 쓰이지 않는다.
-
-    반환: 열린 Presentation. 십자뷰는 마지막 슬라이드다.
-    """
-    dest_path = Path(dest_path)
-    dest_path.parent.mkdir(parents=True, exist_ok=True)
-    shutil.copyfile(str(case_template), str(dest_path))
-    prs = load_presentation(dest_path)
-
-    total = len(prs.slides._sldIdLst)
-    if not (1 <= keep_slides <= total):
-        raise ValueError(f"keep_slides 가 범위를 벗어났습니다: {keep_slides}/{total}")
-    if total > keep_slides:
-        drop_slides(prs, keep=set(range(1, keep_slides + 1)))
-
-    # 십자뷰 바탕. 양식 마지막 장과 같은 레이아웃을 써서 배경·머리말을 잇는다.
-    cross = prs.slides.add_slide(prs.slides[keep_slides - 1].slide_layout)
-    for ph in list(cross.placeholders):      # 레이아웃이 딸려 보낸 빈 자리표시자 제거
-        ph._element.getparent().remove(ph._element)
-
-    graft_cross_view(cross, load_presentation(cross_template),
-                     drop_shape_names=cross_drop_shapes)
-    ensure_note_boxes(prs, cross)
-    # 십자뷰의 검은 마스크가 노트 칸을 덮는다 — 다시 맨 앞으로.
-    bring_to_front(cross, NOTE_ORDER)
-    return prs
-
-
-def cross_slide_index(prs: Presentation) -> int:
-    """십자뷰(마지막) 슬라이드의 0-based 인덱스."""
-    return len(prs.slides._sldIdLst) - 1

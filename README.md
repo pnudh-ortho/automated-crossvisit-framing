@@ -185,7 +185,7 @@ webapp/
   frontend/    single-page UI (index.html, app.js, style.css)
   config.yaml  slot geometry, thresholds, naming defaults — paired with code
 orthoreg/      tooth segmentation & registration library
-templates/     PPT templates (paired with config)
+templates/     PPT templates + the tag file that says what goes where (TEMPLATE_SPEC.md)
 models/        weights live here after install (git-ignored)
 ```
 

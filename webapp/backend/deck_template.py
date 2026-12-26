@@ -1,0 +1,335 @@
+"""PPT 양식 = PPT 파일 + 태그 (TEMPLATE_SPEC.md)
+
+`이름.template.json` 이 **어느 장을 언제 쓰고, 어느 도형에 무엇이 들어가는지** 적는다.
+코드는 슬라이드 번호나 십자 모양을 알지 못한다 — 여기서 읽은 것만 본다. 병원마다
+장수와 배치가 달라도 이 파일만 다르면 된다.
+
+좌표는 적지 않는다. 도형 이름으로 찾아 PPT 에서 읽으므로, PowerPoint 에서 칸을
+옮기면 코드도 태그 파일도 손대지 않고 따라온다.
+
+    슬라이드 태그 use   first 초진 한 번 · visit 매번 추가 · optional 필요할 때
+                        (적히지 않은 장은 '제외')
+    칸 태그 tag         io.front …   구내 5종. **환자의** 좌우다
+                        face.N       찍은 순서로 세운 N 번째 얼굴
+                        x.이름       사람이 직접 넣는 사진
+                        line         머리말 뒤에 값을 채우는 줄
+                        note         날짜 · 기간 · 자유 기입 상자
+"""
+
+from __future__ import annotations
+
+import json
+import re
+import shutil
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Literal
+
+from pptx import Presentation
+from pydantic import BaseModel, ValidationError
+
+import case_deck as CD
+import ppt_writer as W
+from coords import WindowCm, emu_to_cm
+from template import load_presentation, shape_window_cm
+
+FORMAT = 1
+IO_TAGS = {"io.front": "IO_FRONT", "io.right": "IO_RIGHT", "io.left": "IO_LEFT",
+           "io.upper": "IO_UPPER", "io.lower": "IO_LOWER"}
+_TAG = re.compile(r"io\.(front|right|left|upper|lower)|face\.[1-9]\d*|x\.\S.*|line|note")
+# '매번 추가' 장은 환자 PPT 로 복제된다. 옮길 줄 아는 딸린 파일은 이 넷뿐이다.
+_CLONABLE = ("/image", "/hyperlink", "/slideLayout", "/notesSlide")
+
+
+class TemplateError(ValueError):
+    """양식을 쓸 수 없다. 사람에게 그대로 보여 줄 글을 담는다."""
+
+
+class Cell(BaseModel):
+    id: str
+    tag: str
+    # 자리 — 셋 중 하나. shape 가 원칙이고, 자리 잡을 도형이 없을 때만 나머지를 쓴다.
+    shape: str | None = None
+    like: str | None = None                      # 다른 칸과 같은 자리
+    box: tuple[float, float, float, float] | None = None      # x y w h (cm)
+    pos: str = ""                                # 화면에 보일 자리 이름 (L · R · C …)
+    # line
+    prefix: str = ""
+    text: str = ""
+    # note — box 로 새로 만들 때의 글꼴. shape 면 도형에서 읽는다.
+    size_pt: float = 12.0
+    color: str = "FFFFFF"
+    bold: bool = False
+
+
+class SlideTag(BaseModel):
+    slide: int                                   # PPT 안의 장 번호 (1부터)
+    use: Literal["first", "visit", "optional"]
+    file: str | None = None                      # base 가 아닌 PPT 의 장
+    label: str = ""
+    covers: bool = False                         # 사진을 가리는 띠를 화면에도 그린다
+    cells: list[Cell] = []
+
+
+class TemplateFile(BaseModel):
+    format: int
+    id: str
+    name: str
+    base: str
+    slides: list[SlideTag]
+
+
+@dataclass(frozen=True)
+class Anchor:
+    """사진이 들어갈 자리."""
+    slide: int            # 장 번호 (`DeckTemplate.numbers`)
+    pos: str
+    window: WindowCm
+    shape_name: str       # 넣기 전에 걷어낼 자리잡이 도형
+
+
+def _is_photo(cell: Cell) -> bool:
+    return cell.tag not in ("line", "note")
+
+
+def _find(slide, name: str):
+    """이름이 맞는 도형 중 가장 큰 것. 한 장에 같은 이름이 겹치는 양식이 있다."""
+    got = [sh for sh in slide.shapes if sh.name == name]
+    return max(got, key=lambda s: (s.width or 0) * (s.height or 0)) if got else None
+
+
+class DeckTemplate:
+    """읽어 둔 양식 하나. 만들어진 뒤에는 바뀌지 않는다(노트 글자 크기만 설정을 따른다).
+
+    **장 번호**는 초진 PPT 에서의 순서다. `optional` 장은 넣을지 그때 정해지므로
+    번호를 맨 뒤로 미룬다 — 넣고 안 넣고에 따라 다른 장의 번호가 밀리면 안 된다.
+    """
+
+    def __init__(self, path: str | Path, slot_by_class: dict[str, str],
+                 info_box: str = "INFO_BOX"):
+        self.path = Path(path)
+        self.info_box = info_box
+        try:
+            spec = TemplateFile(**json.loads(self.path.read_text(encoding="utf-8")))
+        except (OSError, json.JSONDecodeError, ValidationError, TypeError) as e:
+            raise TemplateError(f"양식 파일을 읽을 수 없습니다: {self.path.name} — {e}") from e
+        if spec.format != FORMAT:
+            raise TemplateError(f"이 버전에서 읽을 수 없는 양식입니다 (format {spec.format})")
+        for f in {spec.base, *(s.file for s in spec.slides if s.file)}:
+            if Path(f).name != f or not f.lower().endswith(".pptx"):
+                raise TemplateError(f"양식의 PPT 는 같은 폴더에 있어야 합니다: {f}")
+        self.id, self.name = spec.id, spec.name
+        self.slot_of = {t: slot_by_class[c] for t, c in IO_TAGS.items()}
+        self._open: dict[str, Presentation] = {}
+        spec = self._without_missing_base(spec)
+        self.base, self.slides = spec.base, spec.slides
+        always = [s for s in self.slides if s.use != "optional"]
+        self.numbers = {id(s): n for n, s in enumerate(
+            always + [s for s in self.slides if s.use == "optional"], start=1)}
+        self._check()
+        self._read()
+
+    # ── 읽기 ────────────────────────────────────────────────────────────────
+    def _without_missing_base(self, spec: TemplateFile) -> TemplateFile:
+        """앞부분 PPT 가 없으면 '매번 추가' 장만으로 산다 — 십자뷰 한 장짜리 PPT."""
+        if (self.path.parent / spec.base).exists():
+            return spec
+        rest = [s for s in spec.slides if s.file and (self.path.parent / s.file).exists()]
+        if not rest or len({s.file for s in rest}) > 1:
+            raise TemplateError(f"양식의 PPT 가 없습니다: {spec.base}")
+        slides = [s.model_copy(update={"file": None,
+                                       "cells": [c for c in s.cells if c.shape]}) for s in rest]
+        return spec.model_copy(update={"base": rest[0].file, "slides": slides})
+
+    def _source(self, s: SlideTag):
+        """장의 원본 슬라이드. **읽기만 한다** — 고칠 PPT 는 따로 연다."""
+        f = s.file or self.base
+        if f not in self._open:
+            p = self.path.parent / f
+            if not p.exists():
+                raise TemplateError(f"양식의 PPT 가 없습니다: {f}")
+            self._open[f] = load_presentation(p)
+        slides = self._open[f].slides
+        if not 1 <= s.slide <= len(slides):
+            raise TemplateError(f"{f} 에 {s.slide}번 장이 없습니다 (모두 {len(slides)}장)")
+        return slides[s.slide - 1]
+
+    def _check(self) -> None:
+        """쓰다가 깨질 양식을 **올릴 때** 막는다."""
+        seen: set[str] = set()
+        where: set[tuple] = set()
+        for s in self.slides:
+            src = self._source(s)
+            at = f"{s.slide}번 장"
+            if (s.file, s.slide) in where:
+                raise TemplateError(f"{at}이 두 번 적혀 있습니다")
+            where.add((s.file, s.slide))
+            for c in s.cells:
+                if not _TAG.fullmatch(c.tag):
+                    raise TemplateError(f"{at}: 모르는 태그입니다 — {c.tag}")
+                if not re.fullmatch(r"[\w.-]+", c.id):      # 임시 파일 이름에도 쓰인다
+                    raise TemplateError(f"{at}: 칸 이름에 쓸 수 없는 글자가 있습니다 — {c.id}")
+                if c.id in seen:
+                    raise TemplateError(f"{at}: 칸 이름이 겹칩니다 — {c.id}")
+                if c.like and c.like not in seen:
+                    raise TemplateError(f"{at}: 따라갈 칸이 없습니다 — {c.like}")
+                seen.add(c.id)
+                if c.tag == "line":
+                    if not c.prefix:
+                        raise TemplateError(f"{at}: 머리말이 비어 있습니다 — {c.id}")
+                elif c.shape is None and c.like is None and c.box is None:
+                    raise TemplateError(f"{at}: 자리가 없는 칸입니다 — {c.id}")
+                elif c.shape is not None and _find(src, c.shape) is None:
+                    raise TemplateError(f"{at}: 도형 '{c.shape}' 이 없습니다")
+            if s.use != "first" and any(
+                    not r.reltype.endswith(_CLONABLE) for r in src.part.rels.values()):
+                raise TemplateError(f"{at}: 차트 · 동영상이 있는 장은 '매번 추가'나 "
+                                    "'필요할 때 추가'로 쓸 수 없습니다")
+        if not any(s.use == "visit" for s in self.slides):
+            raise TemplateError("'매번 추가' 장이 하나는 있어야 합니다")
+        dup = [c.tag for c in self.main.cells if c.tag in IO_TAGS]
+        if not dup:
+            raise TemplateError("'매번 추가' 장에 구내 사진 칸이 하나는 있어야 합니다")
+        if len(dup) != len(set(dup)):
+            raise TemplateError("차수 장 한 장에 같은 구내 사진 칸이 두 개 있습니다")
+
+    @property
+    def main(self) -> SlideTag:
+        """차수 장 — 구내 칸이 가장 많은 '매번 추가' 장. 정합과 차수 표시가 여기서 산다."""
+        return max((s for s in self.slides if s.use == "visit"),
+                   key=lambda s: sum(c.tag in IO_TAGS for c in s.cells))
+
+    def _read(self) -> None:
+        base = self._source(next((s for s in self.slides if not s.file), self.slides[0]))
+        prs = base.part.package.presentation_part.presentation
+        self.slide_cm = (emu_to_cm(prs.slide_width), emu_to_cm(prs.slide_height))
+        main = self.main
+        self.main_no = self.numbers[id(main)]
+        self.anchors: dict[str, Anchor] = {}     # 차수 장을 뺀 나머지의 사진 자리
+        self.io_cells: list[tuple[str, str]] = []            # (슬롯, 칸)
+        self.face_order: list[str] = []          # 얼굴 1번부터의 칸
+        self.mirrors: dict[str, str] = {}        # 같은 얼굴을 다시 쓰는 칸 → 첫 칸
+        self.manual: list[str] = []
+        self.prefixes: dict[int, dict[str, str]] = {}        # 장 → {머리말: 서식}
+        self.labels = {self.numbers[id(s)]: s.label for s in self.slides if s.label}
+        slots: dict[str, WindowCm] = {}
+        notes: dict[str, dict] = {}
+        windows: dict[str, WindowCm] = {}
+        faces: dict[int, str] = {}
+        for s in self.slides:
+            src, no = self._source(s), self.numbers[id(s)]
+            for c in s.cells:
+                if c.tag == "line":
+                    self.prefixes.setdefault(no, {})[c.prefix] = c.text
+                    continue
+                shape = _find(src, c.shape) if c.shape else None
+                win = (shape_window_cm(shape) if shape is not None
+                       else windows[c.like] if c.like else WindowCm(*c.box))
+                windows[c.id] = win
+                if c.tag == "note":
+                    if s is main:
+                        font = (CD._run_font(shape) if shape is not None else
+                                {"size_pt": c.size_pt, "color": c.color, "bold": c.bold})
+                        notes[c.id] = {"x": win.x, "y": win.y, "w": win.w, "h": win.h,
+                                       "size_pt": font["size_pt"] or 12.0,
+                                       "color": font["color"] or "FFFFFF",
+                                       "bold": font["bold"], "font": font}
+                    continue
+                if s is main and c.tag in IO_TAGS:
+                    slots[self.slot_of[c.tag]] = win
+                    continue
+                self.anchors[c.id] = Anchor(no, c.pos, win, c.shape or "")
+                if c.tag in IO_TAGS:
+                    self.io_cells.append((self.slot_of[c.tag], c.id))
+                elif c.tag.startswith("face."):
+                    n = int(c.tag[5:])
+                    if n in faces:
+                        self.mirrors[c.id] = faces[n]
+                    else:
+                        faces[n] = c.id
+                else:
+                    self.manual.append(c.id)
+        self.face_order = [faces[n] for n in sorted(faces)]
+        # 양식에 없는 구내 칸도 창은 있어야 한다 — 슬라이드에는 안 실려도 잘라서
+        # 파일로는 저장한다. 크기는 있는 칸을 따른다.
+        ref = next(iter(slots.values()))
+        self.absent = {x for x in self.slot_of.values() if x not in slots}
+        self.slot_windows = {x: slots.get(x) or WindowCm(0.0, 0.0, ref.w, ref.h)
+                             for x in self.slot_of.values()}
+        self.note_boxes = {k: notes[k] for k in CD.NOTE_ORDER if k in notes}
+
+    def source_slides(self, use: str = "first"):
+        """(장 번호, 태그, 원본 슬라이드) — 화면이 양식의 띠 · 선 · 글을 읽어 가는 길."""
+        return [(self.numbers[id(s)], s, self._source(s)) for s in self.slides if s.use == use]
+
+    def apply_note_sizes(self, sizes: dict) -> None:
+        for k, v in (sizes or {}).items():
+            if k in self.note_boxes and v:
+                self.note_boxes[k]["size_pt"] = float(v)
+                self.note_boxes[k]["font"]["size_pt"] = float(v)
+
+    # ── 만들기 ──────────────────────────────────────────────────────────────
+    def _name_cells(self, s: SlideTag, slide) -> None:
+        """차수 장의 도형에 규약 이름을 단다. 다음 내원 때 이 이름으로 정확히 찾는다."""
+        if s is not self.main:
+            return
+        for c in s.cells:
+            if c.shape and _is_photo(c) and c.tag in IO_TAGS:
+                _find(slide, c.shape).name = self.slot_of[c.tag]
+            elif c.shape and c.tag == "note":
+                _find(slide, c.shape).name = c.id
+
+    def build_first(self, dest: str | Path, optional: set[int] = frozenset()):
+        """초진 PPT. 반환: (PPT, {장 번호: 슬라이드})."""
+        dest = Path(dest)
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(self.path.parent / self.base, dest)
+        prs = load_presentation(dest)
+        want = [s for s in self.slides
+                if s.use != "optional" or self.numbers[id(s)] in optional]
+        own = {s.slide: el for s in self.slides if not s.file
+               for el in [prs.slides._sldIdLst[s.slide - 1]]}
+        keep = {s.slide for s in want if not s.file}
+        layout = prs.slides[max(keep) - 1].slide_layout if keep else None
+        CD.drop_slides(prs, keep=keep)
+        ids = prs.slides._sldIdLst
+        out: dict[int, object] = {}
+        for at, s in enumerate(want):
+            if s.file:
+                # 다른 PPT 에서 온 장 — 바탕을 앞부분과 같게 하려고 그 레이아웃 위에 얹는다
+                slide = W.clone_slide(prs, self._source(s), layout=layout,
+                                      drop={self.info_box} if CD.NOTE_DATE in self.note_boxes
+                                      else frozenset())
+                el = ids[-1]
+            else:
+                el = own[s.slide]
+                slide = prs.part.related_slide(el.rId)
+            ids.remove(el)
+            ids.insert(at, el)                   # 적힌 순서가 곧 PPT 의 순서다
+            self._name_cells(s, slide)
+            if s is self.main:
+                CD.add_note_boxes_from_layout(slide, self.note_boxes)
+                CD.bring_to_front(slide, CD.NOTE_ORDER)
+            out[self.numbers[id(s)]] = slide
+        return prs, out
+
+    def add_visit(self, prs, index: int, slide_cm: tuple[float, float] | None = None,
+                  optional: set[int] = frozenset()) -> dict[int, object]:
+        """환자 PPT 의 index 자리에 '매번 추가' 장들을 끼운다. 반환: {장 번호: 슬라이드}."""
+        out: dict[int, object] = {}
+        for s in self.slides:
+            no = self.numbers[id(s)]
+            if s.use == "first" or (s.use == "optional" and no not in optional):
+                continue
+            slide = W.clone_slide(prs, self._source(s), index + len(out),
+                                  background=s.file is None)
+            self._name_cells(s, slide)
+            if s is self.main:
+                # 자리표는 양식 좌표다. 덱의 슬라이드 크기가 다르면 모서리 기준으로 앉힌다.
+                have = {sh.name for sh in slide.shapes}
+                CD.add_note_boxes_from_layout(
+                    slide, self.note_boxes,
+                    skip={CD.NOTE_DATE} if self.info_box in have else frozenset(),
+                    ref_cm=self.slide_cm, slide_cm=slide_cm)
+            out[no] = slide
+        return out

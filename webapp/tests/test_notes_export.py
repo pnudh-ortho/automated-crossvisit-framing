@@ -35,7 +35,7 @@ IDS = N.Identifiers(NAME, HOSP, ORTHO)
 FOLDER = N.folder_name(IDS, M.cfg.naming.folder_pattern)
 PPT = N.ppt_filename(IDS, M.cfg.naming.ppt_pattern)
 
-needs_case = pytest.mark.skipif(not M.CASE_ANCHORS, reason="케이스 양식이 없습니다")
+needs_case = pytest.mark.skipif(not M.TPL.anchors, reason="케이스 양식이 없습니다")
 
 
 @pytest.fixture
@@ -97,7 +97,7 @@ def test_note_boxes_sit_in_front_of_the_masks(patient):
     _commit(sid)
 
     prs = T.load_presentation(patient / PPT)
-    cross = prs.slides[CD.cross_slide_index(prs)]
+    cross = prs.slides[len(prs.slides) - 1]
     names = _shape_names(cross)
     masks = [n for n in names if n.startswith("MASK_")]
     assert not masks, f"마스크가 남아 있다: {masks}"
@@ -149,7 +149,7 @@ def test_box_overrides_reach_the_slide(patient):
     _commit(sid)
 
     prs = T.load_presentation(patient / PPT)
-    cross = prs.slides[CD.cross_slide_index(prs)]
+    cross = prs.slides[len(prs.slides) - 1]
     assert CD.get_note_text(cross, CD.NOTE_NEXT) == "n) 손으로 고쳐 쓴 줄"
 
 
@@ -195,7 +195,7 @@ def test_visit_label_is_not_shrunk(patient):
     """
     _commit(_session_with_photo({"folder": FOLDER}))
     prs = T.load_presentation(patient / PPT)
-    cross = prs.slides[CD.cross_slide_index(prs)]
+    cross = prs.slides[len(prs.slides) - 1]
     date_box = [sh for sh in cross.shapes if sh.name == CD.NOTE_DATE][0]
     runs = [r for p in date_box.text_frame.paragraphs for r in p.runs if r.text.strip()]
     assert "초진" in "".join(r.text for r in runs)
@@ -221,7 +221,7 @@ def test_no_bullet_appears_in_front_of_the_note_lines(patient):
     _commit(sid)
 
     prs = T.load_presentation(patient / PPT)
-    cross = prs.slides[CD.cross_slide_index(prs)]
+    cross = prs.slides[len(prs.slides) - 1]
     for name in CD.NOTE_ORDER:
         for sh in [s for s in cross.shapes if s.name == name]:
             for para in sh.text_frame.paragraphs:

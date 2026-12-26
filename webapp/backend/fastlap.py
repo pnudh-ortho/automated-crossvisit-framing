@@ -49,10 +49,10 @@ REF_KEY = "기준"
 
 POOLS = ("ref", "cur")
 
-# 얼굴 검수 창. 케이스 덱의 얼굴 자리(CASE_ANCHORS)는 덱을 만들 때만 쓰는
+# 얼굴 검수 창. 케이스 덱의 얼굴 자리(TPL.anchors)는 덱을 만들 때만 쓰는
 # 것이라 여기서는 못 쓴다. 프레이밍 FACE 모델의 crop 비율과 같은 3:4 세로를
 # 슬롯 폭에 맞춰 세운다 — 폭이 슬롯과 같으면 저장 해상도 계산이 한 규칙으로 선다.
-_SLOT_W = next(iter(M.SLOT_WINDOWS.values())).w
+_SLOT_W = next(iter(M.TPL.slot_windows.values())).w
 FACE_WINDOW = WindowCm(x=0.0, y=0.0, w=_SLOT_W, h=round(_SLOT_W / 0.75, 3))
 
 

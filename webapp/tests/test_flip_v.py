@@ -51,7 +51,7 @@ def test_flip_editor_v_is_involution():
 def _setup():
     cfg = C.load_config()
     OUT.mkdir(parents=True, exist_ok=True)
-    tmpl = cfg.resolve(cfg.paths.template_pptx)
+    tmpl = cfg.resolve("../templates/intraoral_template.pptx")
     prs = T.load_presentation(tmpl)
     wins = T.slot_windows(prs.slides[0], cfg.ppt.slot_names)
     Rd.set_slot_windows(wins)

@@ -29,7 +29,7 @@ import main                                                       # noqa: E402
 import naming as N                                                # noqa: E402
 from template import load_presentation                            # noqa: E402
 
-pytestmark = pytest.mark.skipif(not main._case_deck_ready(),
+pytestmark = pytest.mark.skipif(not main.TPL.anchors,
                                 reason="케이스 양식이 없습니다")
 
 _PICTURE = 13

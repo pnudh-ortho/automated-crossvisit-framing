@@ -86,7 +86,7 @@ def test_문턱은_차수_장부와_같은_값이다(png):
     _cross(p, png, Rd.CROSS_MIN_W_CM + 0.1)
     got = _front(p)
     assert abs(got.w - (Rd.CROSS_MIN_W_CM + 0.1)) < 1e-3
-    assert abs(got.w - M.SLOT_WINDOWS["SLOT_FRONT"].w) > 1e-3   # 템플릿 기본값이 아니다
+    assert abs(got.w - M.TPL.slot_windows["SLOT_FRONT"].w) > 1e-3   # 템플릿 기본값이 아니다
 
 
 def test_4대3_이_아니어도_그대로_들어간다(png):
@@ -148,4 +148,4 @@ def test_화면은_그_덱의_슬라이드_크기로_그린다(png, tmp_path):
 def test_새_덱은_양식_크기_그대로다(png):
     """초진은 양식으로 만든다 — 기본값이 바뀌면 안 된다."""
     s = M.Session("first", None, "A")
-    assert s.slide_cm == M.CASE_SLIDE_CM
+    assert s.slide_cm == M.TPL.slide_cm

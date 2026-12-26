@@ -18,7 +18,7 @@ import main                                                      # noqa: E402
 from coords import EditorState                                   # noqa: E402
 from test_preview import _first_session                          # noqa: E402
 
-pytestmark = pytest.mark.skipif(not main.CASE_ANCHORS, reason="케이스 양식이 없습니다")
+pytestmark = pytest.mark.skipif(not main.TPL.anchors, reason="케이스 양식이 없습니다")
 
 MODEL = EditorState(dx_px=10.0, dy_px=-5.0, scale=1.2, angle_deg=7.5)
 
@@ -42,7 +42,7 @@ def test_face_initial_fit_has_zero_angle_but_keeps_scale_and_shift(client, monke
     r = client.post("/api/assign", json={"session_id": sid, "photo_id": pid, "slot": "FACE"})
     assert r.status_code == 200, r.text
     rev = r.json()["review"]
-    cell = next(c for c, p in rev["face_slots"].items() if p == pid and c in main.FACE_CELLS)
+    cell = next(c for c, p in rev["face_slots"].items() if p == pid and c in main.TPL.face_order)
     assert rev["face_framing"][cell] == "model"
     for book in ("face_editors", "face_editors0"):
         st = rev[book][cell]

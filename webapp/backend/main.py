@@ -39,6 +39,7 @@ from pptx.oxml.ns import qn
 from pydantic import BaseModel
 
 import case_deck as CD
+import deck_template as DT
 import config as C
 import crop as Cr
 import framing as Fr
@@ -67,9 +68,12 @@ _ID_RULES = dict(hospital_digits=cfg.identifiers.hospital_id.digits,
 
 # 자동 프레이밍 모델. 없으면 None 이고 초진은 종전대로 cover-fit 으로 놓인다.
 framer = Fr.load_framer(cfg)
-TEMPLATE_PRS = T.load_presentation(cfg.resolve(cfg.paths.template_pptx))
-SLOT_WINDOWS: dict[str, WindowCm] = T.slot_windows(TEMPLATE_PRS.slides[0], cfg.ppt.slot_names)
-Rd.set_slot_windows(SLOT_WINDOWS)
+# PPT 양식. 세션은 시작할 때의 것을 들고 끝까지 간다(`Session.tpl`) — 작업 도중에
+# 양식이 바뀌어도 화면에서 본 자리와 저장되는 자리가 갈리지 않는다.
+TPL = DT.DeckTemplate(cfg.resolve(cfg.paths.deck_template), cfg.slot_by_class,
+                      cfg.ppt.info_box_name)
+Rd.set_slot_windows(TPL.slot_windows)
+
 
 def _imread(path) -> np.ndarray | None:
     """한글·공백·특수문자 경로에 안전한 imread.
@@ -96,6 +100,10 @@ def _patient_path(folder: str, what: str = "환자 폴더") -> Path:
     return d
 
 
+def _window_json(w: WindowCm) -> dict:
+    return {"x": round(w.x, 3), "y": round(w.y, 3), "w": round(w.w, 3), "h": round(w.h, 3)}
+
+
 def _windows_json(windows: dict[str, WindowCm]) -> dict:
     return {k: {"x": v.x, "y": v.y, "w": v.w, "h": v.h} for k, v in windows.items()}
 
@@ -114,7 +122,7 @@ def _prev_visit_slide_no(scan: dict) -> int | None:
                key=lambda v: (N.letter_to_num(v["visit"]), v["slide_no"]))["slide_no"]
 
 
-def _layout_from_ppt(prs, slide_no: int | None = None) -> dict[str, WindowCm]:
+def _layout_from_ppt(prs, slide_no: int | None = None, tpl=None) -> dict[str, WindowCm]:
     """기존 PPT가 실제로 쓰던 슬롯 레이아웃. 없는 슬롯은 템플릿 좌표로 메운다.
 
     **직전 차수 슬라이드 한 장만** 본다(`slide_no`). 예전에는 전체를 훑어 마지막에
@@ -139,7 +147,7 @@ def _layout_from_ppt(prs, slide_no: int | None = None) -> dict[str, WindowCm]:
             got = one(slide)
             if got:
                 found = got
-    return {**SLOT_WINDOWS, **found}
+    return {**(tpl or TPL).slot_windows, **found}
 
 
 def _estimate_slot_windows(slide, slide_ctr: tuple[float, float]) -> dict[str, WindowCm]:
@@ -176,46 +184,8 @@ def _estimate_slot_windows(slide, slide_ctr: tuple[float, float]) -> dict[str, W
                            w=emu_to_cm(pics[k].width), h=emu_to_cm(pics[k].height))
             for slot, (k, _d) in picked.items()}
 
-def _case_deck_ready() -> bool:
-    """케이스 양식을 쓸 수 있는가. 설정이 꺼져 있거나 파일이 없으면 종전 방식."""
-    cd = cfg.case_deck
-    if not (cd and cd.enabled and cfg.paths.case_template_pptx):
-        return False
-    return Path(cfg.resolve(cfg.paths.case_template_pptx)).exists()
 
-
-def _new_first_visit_ppt(stage_ppt: Path):
-    """
-    초진 PPT를 만든다. 반환: (프레젠테이션, 이번 차수를 기록할 십자뷰 슬라이드).
-
-    케이스 양식을 쓸 수 있으면 17장 덱(1~16 + 십자뷰)을 만들고, 아니면 종전처럼
-    십자뷰 한 장짜리를 만든다. 어느 쪽이든 사진은 '십자뷰 슬라이드'에 들어간다.
-    """
-    if _case_deck_ready():
-        cd = cfg.case_deck
-        prs = CD.build_first_visit_deck(
-            cfg.resolve(cfg.paths.case_template_pptx),
-            cfg.resolve(cfg.paths.template_pptx),
-            stage_ppt,
-            keep_slides=cd.keep_slides,
-            note_slide_no=cd.note_slide_no,
-            # 노트 슬라이드가 이미 날짜 박스를 들고 있으므로 겹치는 INFO_BOX는 뺀다
-            cross_drop_shapes={cfg.ppt.info_box_name},
-        )
-        return prs, prs.slides[CD.cross_slide_index(prs)]
-
-    prs = W.new_ppt_from_template(cfg.resolve(cfg.paths.template_pptx), stage_ppt)
-    return prs, prs.slides[0]
-
-
-# ── 케이스 덱의 얼굴 사진 자리 ────────────────────────────────────────────────
-# 자리 이름은 "<슬라이드번호><위치>" — 4L, 4R, 7C, 10BIG.
-# 좌표는 양식에서 한 번 읽어 캐시한다(양식은 실행 중에 바뀌지 않는다).
-def _cell_key(slide_no: int, pos: str) -> str:
-    return f"{slide_no}{pos}"
-
-
-def _slide_overlays(prs, slide_nos) -> dict[int, list[dict]]:
+def _slide_overlays(slides) -> dict[int, list[dict]]:
     """자리 사진 **위에** 겹쳐 있는 양식 도형의 위치 (cm).
 
     양식의 얼굴 슬라이드는 사진이 슬라이드 아래끝까지 내려오고, 그 위로 캡션 띠가
@@ -229,11 +199,9 @@ def _slide_overlays(prs, slide_nos) -> dict[int, list[dict]]:
     """
     AUTO_SHAPE, SOLID = 1, 1
     out: dict[int, list[dict]] = {}
-    for n in slide_nos:
-        if not (0 < n <= len(prs.slides)):
-            continue
+    for n, slide in slides:
         rects = []
-        for sh in prs.slides[n - 1].shapes:
+        for sh in slide.shapes:
             if sh.shape_type != AUTO_SHAPE:
                 continue
             try:
@@ -254,7 +222,7 @@ def _slide_overlays(prs, slide_nos) -> dict[int, list[dict]]:
 _LINE_TYPE = 9      # MSO_SHAPE_TYPE.LINE (직선 연결선)
 
 
-def _slide_lines(prs, slide_nos) -> dict[int, list[dict]]:
+def _slide_lines(slides) -> dict[int, list[dict]]:
     """양식에 그려진 계측선의 끝점 (cm). 슬라이드 번호 -> 선 목록.
 
     선은 도형 상자(off/ext)와 뒤집기(flipH/flipV)로 방향이 정해진다 — 상자만
@@ -262,11 +230,9 @@ def _slide_lines(prs, slide_nos) -> dict[int, list[dict]]:
     이름을 열쇠로 준다(한 슬라이드 안에서는 이름이 겹치지 않는다).
     """
     out: dict[int, list[dict]] = {}
-    for n in slide_nos:
-        if not (0 < n <= len(prs.slides)):
-            continue
+    for n, slide in slides:
         items = []
-        for sh in prs.slides[n - 1].shapes:
+        for sh in slide.shapes:
             if sh.shape_type != _LINE_TYPE:
                 continue
             try:
@@ -289,52 +255,14 @@ def _slide_lines(prs, slide_nos) -> dict[int, list[dict]]:
     return out
 
 
-def _load_case_anchors() -> tuple[dict[str, CD.Anchor], tuple[float, float], dict]:
-    if not _case_deck_ready():
-        return {}, (0.0, 0.0), {}
-    cd = cfg.case_deck
-    prs = T.load_presentation(cfg.resolve(cfg.paths.case_template_pptx))
-    table = CD.read_deck_anchors(prs, cd.face_slides, cd.big_slides,
-                                 list(cd.intraoral_slides.values()))
-    size = (emu_to_cm(prs.slide_width), emu_to_cm(prs.slide_height))
-    overlays = _slide_overlays(prs, cd.mask_slides)
-    return {_cell_key(a.slide, a.pos): a for a in table.values()}, size, overlays
-
-
-CASE_ANCHORS, CASE_SLIDE_CM, CASE_OVERLAYS = _load_case_anchors()
-
-
-def _load_note_boxes() -> dict:
-    """양식에서 노트 칸 4종의 자리를 읽어 둔다 (검수 화면 오버레이용).
-
-    덱을 만들 때 `ensure_note_boxes` 가 쓰는 것과 같은 규칙·같은 순서로 찾으므로,
-    화면에서 본 자리와 결과물의 자리가 어긋나지 않는다.
-    """
-    if not _case_deck_ready():
-        return {}
-    cd = cfg.case_deck
-    prs = T.load_presentation(cfg.resolve(cfg.paths.case_template_pptx))
-    return CD.note_box_windows(prs, cd.note_slide_no,
-                               range(cd.keep_slides + 1, cd.note_slide_no))
-
-
-NOTE_BOXES = _load_note_boxes()
-
-
-def _load_info_boxes() -> dict:
-    """양식 첫 장(환자정보)의 텍스트 박스 자리·글꼴·원래 글 (검수 화면용).
+def _slide_text_boxes(slide, prefixes: dict[str, str]) -> dict[str, dict]:
+    """환자정보 장의 텍스트 박스 자리·글꼴·원래 글 (검수 화면용).
 
     이 장은 사진 자리가 없어 판이 새까맣게 비어 보인다. 화면에 실제 글을 얹어
     무엇이 적히는 장인지 보이게 하고, 거기서 바로 고칠 수 있게 하려는 것이다.
     """
-    pi = cfg.patient_info
-    if not (_case_deck_ready() and pi.enabled):
-        return {}
-    prs = T.load_presentation(cfg.resolve(cfg.paths.case_template_pptx))
-    if not (1 <= pi.slide_no <= len(prs.slides._sldIdLst)):
-        return {}
     out: dict[str, dict] = {}
-    for sh in prs.slides[pi.slide_no - 1].shapes:
+    for sh in slide.shapes:
         if not sh.has_text_frame:
             continue
         try:
@@ -350,67 +278,54 @@ def _load_info_boxes() -> dict:
             "font": CD._run_font(sh), "text": text,
             # 우리가 채우는 줄을 들고 있는 박스만 고칠 수 있다
             "editable": any(ln.strip().startswith(head)
-                            for ln in text.split("\n") for head in pi.lines),
+                            for ln in text.split("\n") for head in prefixes),
         }
     return out
 
 
-INFO_BOXES = _load_info_boxes()
+def _info_page(tpl) -> tuple[int, dict[str, str], dict[str, dict]]:
+    """환자정보 장 = 머리말 줄이 있는 첫 장. (장 번호, 머리말 → 서식, 텍스트 박스)"""
+    for no, _tag, slide in tpl.source_slides():
+        if no in tpl.prefixes:
+            return no, tpl.prefixes[no], _slide_text_boxes(slide, tpl.prefixes[no])
+    return 1, {}, {}
 
 
-def _load_case_lines() -> dict[int, list[dict]]:
-    if not _case_deck_ready():
-        return {}
-    prs = T.load_presentation(cfg.resolve(cfg.paths.case_template_pptx))
-    return _slide_lines(prs, range(1, cfg.case_deck.keep_slides + 1))
+def _face_layout_json(tpl=None) -> dict:
+    tpl = tpl or TPL
+    first = tpl.source_slides()
 
-
-CASE_LINES = _load_case_lines()
-# 사용자가 직접 채우는 얼굴 자리 (구내 슬라이드와 파생 자리는 제외)
-FACE_CELLS: list[str] = [k for k, a in CASE_ANCHORS.items()
-                         if a.slide in set(cfg.case_deck.face_slides)]
-# 파생 자리: 슬라이드 4 좌측 사진을 그대로 다시 쓴다. 사용자가 따로 고르지 않는다.
-MIRROR_SOURCE = _cell_key(4, "L")
-MIRROR_CELLS: list[str] = [k for k, a in CASE_ANCHORS.items()
-                           if a.slide in set(cfg.case_deck.big_slides)]
-
-
-def _face_layout_json() -> dict:
     def cell(k):
-        a = CASE_ANCHORS[k]
+        a = tpl.anchors[k]
         return {"cell": k, "slide": a.slide, "pos": a.pos,
-                "label": cfg.case_deck.slide_labels.get(a.slide, ""),
-                "x": round(a.window.x, 3), "y": round(a.window.y, 3),
-                "w": round(a.window.w, 3), "h": round(a.window.h, 3)}
+                "label": tpl.labels.get(a.slide, ""), **_window_json(a.window)}
+
+    def in_order(cells):
+        return [cell(k) for k in sorted(cells, key=lambda k: (tpl.anchors[k].slide, k))]
     return {
-        "enabled": bool(CASE_ANCHORS),
-        "slide_w": round(CASE_SLIDE_CM[0], 3), "slide_h": round(CASE_SLIDE_CM[1], 3),
-        "cells": [cell(k) for k in sorted(FACE_CELLS, key=lambda k: (CASE_ANCHORS[k].slide, k))],
-        "mirrors": [{**cell(k), "from": MIRROR_SOURCE}
-                    for k in sorted(MIRROR_CELLS, key=lambda k: CASE_ANCHORS[k].slide)],
+        "enabled": bool(tpl.anchors),
+        "slide_w": round(tpl.slide_cm[0], 3), "slide_h": round(tpl.slide_cm[1], 3),
+        "cells": in_order(tpl.face_order),
+        "mirrors": [{**c, "from": tpl.mirrors[c["cell"]]} for c in in_order(tpl.mirrors)],
         # 사진 위를 덮는 양식 도형(캡션 띠 등). 슬라이드 번호 -> 사각형 목록.
-        "overlays": {str(n): r for n, r in CASE_OVERLAYS.items()},
+        "overlays": {str(n): r for n, r in _slide_overlays(
+            (n, sl) for n, tag, sl in first if tag.covers).items()},
         # 양식에 그려진 계측선. 화면에서 끌어 옮길 수 있다.
-        "lines": {str(n): v for n, v in CASE_LINES.items()},
-        # 구내 한 장짜리 슬라이드(12~16). 여기는 사람이 배정하는 자리가 아니라
+        "lines": {str(n): v for n, v in _slide_lines((n, sl) for n, _t, sl in first).items()},
+        # 구내 한 장짜리 슬라이드. 여기는 사람이 배정하는 자리가 아니라
         # **구내 검수에서 정한 것이 그대로 오는** 자리다. 그래도 그려 줘야 한다 —
         # 안 그리면 그 장을 열었을 때 판이 새까맣고, 사진이 안 들어간 것처럼 보인다.
-        "intraoral": [
-            {"slot": slot, "slide": no,
-             "x": round(a.window.x, 3), "y": round(a.window.y, 3),
-             "w": round(a.window.w, 3), "h": round(a.window.h, 3)}
-            for slot, no in cfg.case_deck.intraoral_slides.items()
-            if (a := CASE_ANCHORS.get(_cell_key(no, "FULL"))) is not None
-        ],
+        "intraoral": [{"slot": slot, "slide": tpl.anchors[c].slide,
+                       **_window_json(tpl.anchors[c].window)} for slot, c in tpl.io_cells],
         # 훑어볼 수 있는 슬라이드 전체(양식에서 그대로 가져오는 앞쪽 장들).
-        "slides": list(range(1, cfg.case_deck.keep_slides + 1)) if CASE_ANCHORS else [],
-        "labels": {str(k): v for k, v in cfg.case_deck.slide_labels.items()},
+        "slides": [n for n, _t, _s in first],
+        "labels": {str(k): v for k, v in tpl.labels.items()},
     }
 
 
-def _place_faces(prs, s: "Session") -> dict[str, Path]:
+def _place_faces(deck: dict, s: "Session") -> dict[str, Path]:
     """
-    배정된 얼굴 사진을 케이스 덱의 자리에 넣는다.
+    배정된 얼굴 사진을 제자리에 넣는다. `deck` 은 이번에 만든 장들 {번호: 슬라이드}.
 
     양식의 자리잡이 사진(플레이스홀더)은 지우고, 검수 화면에서 잡은 구도
     (session.face_editors)대로 놓는다. 잡아 둔 것이 없으면 cover-fit.
@@ -423,10 +338,10 @@ def _place_faces(prs, s: "Session") -> dict[str, Path]:
     """
     bakes: dict[str, Path] = {}
     for cell, pid in sorted(_face_slots_json(s).items()):
-        anchor = CASE_ANCHORS.get(cell)
-        if anchor is None:
+        anchor = s.tpl.anchors.get(cell)
+        slide = deck.get(anchor.slide) if anchor else None
+        if slide is None:
             continue
-        slide = prs.slides[anchor.slide - 1]
         # 양식에 놓여 있던 자리잡이 사진을 걷어낸다 — 남겨두면 뒤에 비쳐 보인다.
         for sh in list(slide.shapes):
             if sh.shape_type == 13 and sh.name == anchor.shape_name:
@@ -450,12 +365,20 @@ def _place_faces(prs, s: "Session") -> dict[str, Path]:
     return bakes
 
 
-def _place_intraoral(prs, s: "Session") -> list[int]:
-    """구내 사진을 **한 장씩 크게** 싣는 슬라이드(12~16)를 채운다.
+def _io_bake(s: "Session", slot: str, cell: str) -> Path:
+    """구내 한 장짜리 칸에 넣을 그림의 임시 자리. 같은 사진이 여러 칸에 가므로 칸마다 따로다.
 
-        FRONT → 12    RIGHT → 13    LEFT → 14    UPPER → 15    LOWER → 16
+    파일 이름은 PPT 에 대체 텍스트로 남는다 — 그래서 칸은 폴더로 가른다.
+    """
+    d = s.tmp / f"io_{cell}"
+    d.mkdir(exist_ok=True)
+    return d / f"bake_io_{slot}.jpg"
 
-    십자뷰에 들어가는 것과 **같은 사진, 같은 구도**다. 창만 3배 크다.
+
+def _place_intraoral(deck: dict, s: "Session") -> list[int]:
+    """구내 사진을 **한 장씩 크게** 싣는 슬라이드를 채운다.
+
+    차수 장에 들어가는 것과 **같은 사진, 같은 구도**다. 창만 크다.
 
     구도를 옮겨 오는 방법은 슬라이드 10·11 이 4L 을 물려받는 것과 같다 — 창의
     비율이 같을 때만 성립하므로(십자뷰 슬롯 1.3333 vs 여기 1.3340) 그 검사를 하고,
@@ -466,23 +389,23 @@ def _place_intraoral(prs, s: "Session") -> list[int]:
     이 슬라이드가 없으니, 그래야 초진·재진이 같은 파일을 남긴다.
     """
     filled: list[int] = []
-    for slot, slide_no in cfg.case_deck.intraoral_slides.items():
-        anchor = CASE_ANCHORS.get(_cell_key(slide_no, "FULL"))
+    for slot, cell in s.tpl.io_cells:
+        anchor = s.tpl.anchors[cell]
+        slide = deck.get(anchor.slide)
         members = s.bins.get(slot) or []
-        if anchor is None or not members:
+        if slide is None or not members:
             continue
         photo = _photo(s, members[0])
-        slide = prs.slides[anchor.slide - 1]
         # 양식의 빈 내용 개체 틀을 걷어낸다 — 두면 사진 위에 안내문이 얹힌다.
         for sh in list(slide.shapes):
-            if sh.is_placeholder and sh.name == anchor.shape_name:
+            if sh.name == anchor.shape_name:
                 sh._element.getparent().remove(sh._element)
 
         win = anchor.window
         st = _intraoral_state(photo.editor, s.slot_windows[slot], win)
 
         baked, bwh = _bake_window(photo, win, st, photo.flip_v,
-                                  s.tmp / f"bake_io_{slot}.jpg")
+                                  _io_bake(s, slot, cell))
         if baked:
             W.place_photo_in_window(slide, f"IO_{slot}", win, baked, bwh,
                                     placement=_exact_placement(win),
@@ -494,7 +417,7 @@ def _place_intraoral(prs, s: "Session") -> list[int]:
                                     (photo.w, photo.h), placement=pl,
                                     letterbox_color=_letterbox_color(),
                                     flip_v=photo.flip_v)
-        filled.append(slide_no)
+        filled.append(anchor.slide)
     return filled
 
 
@@ -596,9 +519,9 @@ def _face_editor(s: "Session", cell: str, book: dict | None = None) -> EditorSta
     book = s.face_editors if book is None else book
     if cell in book:
         return book[cell]
-    src = MIRROR_SOURCE if cell in MIRROR_CELLS else None
+    src = s.tpl.mirrors.get(cell)
     if src and src in book:
-        a, b = CASE_ANCHORS.get(src), CASE_ANCHORS.get(cell)
+        a, b = s.tpl.anchors.get(src), s.tpl.anchors.get(cell)
         if a and b and abs(a.window.w / a.window.h - b.window.w / b.window.h) < 1e-3:
             k = b.window.w / a.window.w
             st = book[src]
@@ -867,6 +790,7 @@ def _note_text(s: "Session") -> dict[str, str]:
 
 
 def _notes_json(s: "Session") -> dict:
+    info_no, prefixes, info_boxes = _info_page(s.tpl)
     return {
         # 기간별 기준일 목록·직전값·현재 선택. 화면이 체크박스들을 그린다.
         # today = 이 차수의 날짜(촬영일) — 기준일 후보 목록의 "이 차수" 항목이다.
@@ -885,7 +809,7 @@ def _notes_json(s: "Session") -> dict:
         "auto": _note_auto(s),
         "defaults": _note_defaults(s),
         "order": CD.NOTE_ORDER,             # 화면에 붙는 ①~⑤ 번호 순서
-        "layout": NOTE_BOXES,               # 양식에서 읽은 칸 위치(cm)+글꼴
+        "layout": s.tpl.note_boxes,               # 양식에서 읽은 칸 위치(cm)+글꼴
         "overrides": dict(s.note_overrides),
         "templates": _note_templates(s),    # 지금 쓰이는 서식
         "templates_default": dict(cfg.notes.boxes),
@@ -905,10 +829,9 @@ def _notes_json(s: "Session") -> dict:
                        for box, tpl in _note_templates(s).items()},
         # 양식 첫 장(환자정보). 초진 덱을 만들 때만 쓴다.
         "patient_info": {
-            "enabled": bool(cfg.patient_info.enabled and cfg.patient_info.lines
-                            and s.mode == "first" and CASE_ANCHORS),
-            "slide": cfg.patient_info.slide_no,
-            "boxes": INFO_BOXES,              # 양식에서 읽은 자리(cm)+글꼴
+            "enabled": bool(prefixes and s.mode == "first"),
+            "slide": info_no,
+            "boxes": info_boxes,              # 양식에서 읽은 자리(cm)+글꼴
             "preview": _info_preview(s),      # 확정 뒤에 적힐 글
             "fields": [f.key for f in cfg.notes.fields if f.group == "patient"],
         },
@@ -955,14 +878,15 @@ def _info_preview(s: "Session") -> dict[str, str]:
     본 것과 슬라이드에 적히는 것이 달라진다.
     """
     fields = _info_fields(s)
+    _no, prefixes, boxes = _info_page(s.tpl)
     out: dict[str, str] = {}
-    for name, box in INFO_BOXES.items():
+    for name, box in boxes.items():
         used: set[str] = set()
         lines = []
         for ln in box["text"].split("\n"):
-            head = next((h for h in cfg.patient_info.lines
+            head = next((h for h in prefixes
                          if h not in used and ln.strip().startswith(h)), None)
-            tpl = cfg.patient_info.lines.get(head) if head else None
+            tpl = prefixes.get(head) if head else None
             keys = _FIELD_RE.findall(tpl) if tpl else []
             if head is None or (keys and not any((fields.get(k) or "").strip() for k in keys)):
                 lines.append(ln)                     # 양식 그대로
@@ -973,25 +897,23 @@ def _info_preview(s: "Session") -> dict[str, str]:
     return out
 
 
-def _fill_patient_info(prs, s: "Session") -> dict[str, str]:
-    """양식 첫 장(환자정보)을 이 환자의 값으로 채운다. 반환: 채운 줄."""
-    pi = cfg.patient_info
-    if not (pi.enabled and pi.lines):
-        return {}
-    if not (1 <= pi.slide_no <= len(prs.slides._sldIdLst)):
-        return {}
+def _fill_patient_info(deck: dict, s: "Session") -> dict[str, str]:
+    """머리말이 있는 줄(환자정보 등)을 이 환자의 값으로 채운다. 반환: 채운 줄."""
     fields = _info_fields(s)
-    filled = {}
-    for head, tpl in pi.lines.items():
-        # 그 줄이 쓰는 칸이 모두 비면 손대지 않는다 — 양식의 안내 문구를 지우면
-        # 사람이 나중에 무엇을 적어야 할 자리인지 알 수 없게 된다.
-        keys = _FIELD_RE.findall(tpl)
-        if keys and not any((fields.get(k) or "").strip() for k in keys):
+    done = {}
+    for no, prefixes in s.tpl.prefixes.items():
+        if no not in deck:
             continue
-        filled[head] = _render_info_line(tpl, fields)
-    if not filled:
-        return {}
-    return CD.fill_prefixed_lines(prs.slides[pi.slide_no - 1], filled)
+        filled = {}
+        for head, tpl in prefixes.items():
+            # 그 줄이 쓰는 칸이 모두 비면 손대지 않는다 — 양식의 안내 문구를 지우면
+            # 사람이 나중에 무엇을 적어야 할 자리인지 알 수 없게 된다.
+            keys = _FIELD_RE.findall(tpl)
+            if keys and not any((fields.get(k) or "").strip() for k in keys):
+                continue
+            filled[head] = _render_info_line(tpl, fields)
+        done.update(CD.fill_prefixed_lines(deck[no], filled))
+    return done
 
 
 def _letterbox_color() -> str:
@@ -1017,24 +939,25 @@ def _small_pt(box: str) -> float | None:
 
 
 def _write_visit_label(slide, text: str, style: dict | None = None,
-                       pin: bool = True) -> None:
+                       pin: bool = True, tpl=None) -> None:
     """
     이번 차수를 슬라이드에 적는다.
 
     십자뷰 한 장짜리 PPT는 INFO_BOX에, 케이스 덱은 양식의 날짜 박스(NOTE_DATE)에
     적힌다. 어느 쪽이 있든 한 곳에만 쓴다.
 
-    위치는 (0.40, 0.40)cm 로 고정한다 — 사람이 만든 PPT 의 박스는 자리가 제각각이라
-    초진(케이스 덱 상수)과 재진(여기)이 어긋나 보였다.
+    위치와 색은 양식의 날짜 칸으로 고정한다 — 사람이 만든 PPT 의 박스는 자리가
+    제각각이라 초진과 재진이 어긋나 보였다.
     """
+    at = (tpl or TPL).note_boxes.get(CD.NOTE_DATE) or {"x": 0.40, "y": 0.40, "color": "FFFFFF"}
     for name in (cfg.ppt.info_box_name, CD.NOTE_DATE):
         if CD.set_note_text(slide, name, text):
             if style:   # 수제 PPT 상속 — 원본 라벨 박스의 자리·폰트를 따른다
                 CD.style_note_box(slide, name, style)
             elif pin:   # 통째 복사 상속이면 원본 자리를 지킨다 — 고정하지 않는다
-                CD.pin_shape(slide, name, 0.40, 0.40)
+                CD.pin_shape(slide, name, at["x"], at["y"])
                 # 템플릿 라벨은 색이 테마(bg1)라 수제 테마에서 검정이 될 수 있다
-                CD.force_run_color(slide, name, "FFFFFF")
+                CD.force_run_color(slide, name, at["color"])
             return
 
 
@@ -1594,11 +1517,12 @@ class Session:
         # 템플릿 좌표는 이상적이지만 환자 PPT는 여백·간격이 조금씩 다를 수 있고,
         # 새 차수만 템플릿대로 넣으면 그 슬라이드만 어긋난다.
         # 에디터 화면·정합·최종 삽입이 모두 이 창을 함께 쓴다.
-        self.slot_windows: dict[str, WindowCm] = dict(SLOT_WINDOWS)
+        self.tpl = TPL
+        self.slot_windows: dict[str, WindowCm] = dict(self.tpl.slot_windows)
         # 이 덱의 슬라이드 크기(cm). 검수 화면이 판의 비율과 겹쳐보기 좌표계를
         # 여기에 맞춘다 — 양식 크기로 굳혀 두면 크기가 다른 덱에서 계측선과 노트
         # 상자가 실제와 어긋난 자리에 그려진다. 새 덱은 양식 크기 그대로다.
-        self.slide_cm: tuple[float, float] = CASE_SLIDE_CM
+        self.slide_cm: tuple[float, float] = self.tpl.slide_cm
         # 케이스 덱의 얼굴 자리 배정. 자리이름 -> photo_id.
         # 분류기가 정면/45도/측면을 구분하지 못하므로 사람이 직접 고른다.
         # 라벨에 쓸 낱말. 사람이 확인 줄에서 고른 것이고, 안 고르면 그 덱이 쓰던
@@ -1960,7 +1884,7 @@ def health():
             "px_per_cm": PPC,
             "rotation_range_deg": cfg.geometry.rotation_range_deg,
             "windows": {k: {"x": v.x, "y": v.y, "w": v.w, "h": v.h}
-                        for k, v in SLOT_WINDOWS.items()}}
+                        for k, v in TPL.slot_windows.items()}}
 
 
 # ── 파일 브라우저 (재진: 환자 PPT를 경로로 선택) ──────────────────────────────
@@ -2776,7 +2700,7 @@ def session_open(req: OpenReq):
         s.slide_cm = (emu_to_cm(prs.slide_width), emu_to_cm(prs.slide_height))
         scan = Rd.scan_ppt_visits(prs, cfg)
         src_no = _prev_visit_slide_no(scan)
-        s.slot_windows = _layout_from_ppt(prs, src_no)
+        s.slot_windows = _layout_from_ppt(prs, src_no, s.tpl)
         # 기준영상도 그 PPT의 창으로 복원해야 정합이 같은 좌표계에서 이뤄진다.
         # **Fastest Lap 은 복원하지 않는다.** 그쪽 기준은 사람이 떨어뜨린 사진에서
         # 오고(fastlap._ref_bake), 여기서 되살린 그림은 곧바로 덮이거나 버려진다 —
@@ -2824,7 +2748,7 @@ def session_open(req: OpenReq):
         # 그 장에 그려진 계측선을 읽어 검수 판에 겹쳐 보여준다 — 확정하면 그 자리로
         # 따라오기 때문이다. 레이아웃과 **같은 장**이다.
         if src_no is not None:
-            s.prev_lines = _slide_lines(prs, [src_no]).get(src_no, [])
+            s.prev_lines = _slide_lines([(src_no, prs.slides[src_no - 1])]).get(src_no, [])
     elif s.visit == "A":
         # 오늘이 초진이다 — 경과 개월은 0.
         s.first_date = datetime.now().strftime(cfg.ppt.info_date_format)
@@ -3621,14 +3545,14 @@ def _auto_assign_faces(s: "Session") -> int:
     """FACE 상자에 세워진 순서대로 얼굴 자리를 채운다. 돌려주는 값은 채운 자리 수.
 
     분류기는 정면/45도/측면을 가르지 못하지만, 촬영 루틴은 늘 같은 순서다.
-    그래서 "촬영순으로 세운 n번째 사진 → n번째 자리"(config.face_auto_order)
+    그래서 "촬영순으로 세운 n번째 사진 → n번째 자리"(양식의 `face.1` · `face.2` …)
     라는 고정 대응만으로 자리가 정해진다. 사람이 손으로 고치는 것은 그대로
     가능하고, 다시 정렬하면 이 함수가 그 위를 덮어쓴다.
 
-    슬라이드 10·11 같은 파생 자리는 여기서 다루지 않는다 — _face_slots_json 이
-    4L 을 따라가게 만든다.
+    같은 태그를 다시 쓰는 자리는 여기서 다루지 않는다 — _face_slots_json 이 첫
+    자리를 따라가게 만든다.
     """
-    order = [c for c in cfg.case_deck.face_auto_order if c in CASE_ANCHORS]
+    order = s.tpl.face_order
     if not order:
         return 0
     pool = list(s.bins.get("FACE", []))
@@ -3668,7 +3592,7 @@ def _frame_face_cell(s: "Session", cell: str) -> str:
     조금 더 자르는 편이 낫다.
     """
     pid = s.face_slots.get(cell)
-    anchor = CASE_ANCHORS.get(cell)
+    anchor = s.tpl.anchors.get(cell)
     if not pid or anchor is None:
         return "cover"
     photo = _photo(s, pid)
@@ -3698,7 +3622,7 @@ def face_auto(req: FaceAutoReq):
     s.face_manual = False
     placed = _auto_assign_faces(s)
     framed = sum(1 for v in s.face_framing.values() if v == "model")
-    return {"placed": placed, "cells": len(FACE_CELLS), "framed": framed,
+    return {"placed": placed, "cells": len(s.tpl.face_order), "framed": framed,
             "review": _review_json(s), "photos": [_photo_json(s, p) for p in s.photos]}
 
 
@@ -3746,7 +3670,7 @@ def notes_set(req: NotesReq):
         raise HTTPException(400, f"모르는 칸입니다: {', '.join(sorted(unknown))}")
     s.note_fields.update({k: (v or "") for k, v in req.values.items()})
     if req.boxes is not None:
-        bad = set(req.boxes) - set(cfg.notes.boxes) - set(NOTE_BOXES)
+        bad = set(req.boxes) - set(cfg.notes.boxes) - set(s.tpl.note_boxes)
         if bad:
             raise HTTPException(400, f"모르는 박스입니다: {', '.join(sorted(bad))}")
         for k, v in req.boxes.items():
@@ -3779,7 +3703,8 @@ class LinesReq(BaseModel):
 def lines_set(req: LinesReq):
     """계측선을 끌어 옮긴 양을 저장한다. 확정할 때 그대로 반영된다."""
     s = get_session(req.session_id)
-    known = {ln["id"] for v in CASE_LINES.values() for ln in v}
+    known = {ln["id"] for v in _slide_lines(
+        (n, sl) for n, _t, sl in s.tpl.source_slides()).values() for ln in v}
     bad = set(req.moves) - known
     if bad:
         raise HTTPException(400, f"모르는 선입니다: {', '.join(sorted(bad))}")
@@ -3791,14 +3716,13 @@ def lines_set(req: LinesReq):
     return {"moves": dict(s.line_moves)}
 
 
-def _apply_line_moves(prs, s: "Session") -> int:
+def _apply_line_moves(deck: dict, s: "Session") -> int:
     """저장해 둔 이동량을 덱의 실제 도형에 반영한다. 옮긴 선 수를 돌려준다."""
     moved = 0
     for key, (dx, dy) in s.line_moves.items():
         slide_no, _, name = key.partition(":")
-        try:
-            slide = prs.slides[int(slide_no) - 1]
-        except (ValueError, IndexError):
+        slide = deck.get(int(slide_no))
+        if slide is None:
             continue
         for sh in slide.shapes:
             if sh.name != name:
@@ -3831,7 +3755,7 @@ def face_assign(req: FaceAssignReq):
     파생 자리(10·11)는 슬라이드 4 좌측을 따라가므로 직접 배정할 수 없다.
     """
     s = get_session(req.session_id)
-    if req.cell not in FACE_CELLS:
+    if req.cell not in s.tpl.face_order:
         raise HTTPException(400, f"배정할 수 없는 자리입니다: {req.cell}")
 
     # 여기서부터는 사람이 고른 배치다 — 상자 순서가 이걸 덮지 않는다
@@ -3877,8 +3801,8 @@ class FaceAdjustReq(BaseModel):
 def face_adjust(req: FaceAdjustReq):
     """얼굴 자리 하나의 구도를 저장한다 (구내의 /api/adjust 와 같은 규약)."""
     s = get_session(req.session_id)
-    anchor = CASE_ANCHORS.get(req.cell)
-    if anchor is None or req.cell in MIRROR_CELLS:
+    anchor = s.tpl.anchors.get(req.cell)
+    if anchor is None or req.cell not in s.tpl.face_order:
         raise HTTPException(400, f"조정할 수 없는 자리입니다: {req.cell}")
     pid = s.face_slots.get(req.cell)
     if not pid:
@@ -3898,10 +3822,9 @@ def face_adjust(req: FaceAdjustReq):
 def _face_slots_json(s: Session) -> dict:
     """자리 -> 사진. 파생 자리도 함께 채워 내려보낸다(화면이 계산하지 않게)."""
     out = {k: pid for k, pid in s.face_slots.items()}
-    src = s.face_slots.get(MIRROR_SOURCE)
-    for k in MIRROR_CELLS:
-        if src:
-            out[k] = src
+    for k, src in s.tpl.mirrors.items():
+        if s.face_slots.get(src):
+            out[k] = s.face_slots[src]
     return out
 
 
@@ -3912,7 +3835,7 @@ def _face_editors_json(s: Session, book: dict | None = None) -> dict:
     """
     out = {}
     slots = _face_slots_json(s)
-    for k in list(FACE_CELLS) + list(MIRROR_CELLS):
+    for k in [*s.tpl.face_order, *s.tpl.mirrors]:
         if k in slots:
             out[k] = _editor_json(_face_editor(s, k, book))
     return out
@@ -4416,7 +4339,7 @@ def _compose_deck(s, pl_plan: dict, tx, date_str: str, ppt_name: str) -> None:
     # 1) PPT 준비
     if s.mode == "first":
         stage_ppt = s.tmp / ppt_name
-        prs, slide = _new_first_visit_ppt(stage_ppt)
+        prs, deck = s.tpl.build_first(stage_ppt)
         # 사진은 있는데 PPT만 없는 폴더는 mode='first'로 새 PPT를 만들지만
         # 차수는 A가 아니다 — 그때 '(초진)'이라고 쓰면 기록이 틀린다.
         # 두 서식 모두 {visit} 를 쓴다 — "(초진 A)" 처럼 차수 글자가 붙는다
@@ -4436,23 +4359,13 @@ def _compose_deck(s, pl_plan: dict, tx, date_str: str, ppt_name: str) -> None:
                       if pos is not None else _revisit_insert_index(prs))
         # 도형을 물려받을 원본 = 새 장이 끼어들 **바로 앞 장**(직전 차수)
         src_slide = (prs.slides[insert_idx - 1] if insert_idx > 0 else None)
-        slide = W.import_template_slide(prs, TEMPLATE_PRS, insert_idx)
-        # 십자뷰 양식에는 노트 칸이 없다 — 그대로 두면 이번 차수에 적은
-        # 노트가 갈 곳이 없어 조용히 사라진다. 화면 오버레이가 쓰는
-        # 자리표(NOTE_BOXES) 그대로 만들어 화면과 결과물을 맞춘다.
-        # 날짜 칸은 이 슬라이드의 INFO_BOX 가 맡는다(자리가 겹친다).
-        if NOTE_BOXES:
-            # 자리표는 양식 좌표다. 덱의 슬라이드가 그보다 작으면 오른쪽·아래
-            # 칸이 밖으로 밀려나므로 모서리 기준으로 앉힌다. 여기서 새로
-            # 만들어지는 것은 **직전 차수에 없던 칸**뿐이다 — 있던 칸은 바로
-            # 아래에서 원본을 통째로 복사해 덮어쓴다(자리·폰트 그대로).
-            CD.add_note_boxes_from_layout(
-                slide, NOTE_BOXES,
-                skip={CD.NOTE_DATE} if T.find_shape(slide, cfg.ppt.info_box_name) is not None else set(),
-                ref_cm=CASE_SLIDE_CM, slide_cm=s.slide_cm)
+        # 새로 만들어지는 노트 칸은 **직전 차수에 없던 칸**뿐이다 — 있던 칸은 바로
+        # 아래에서 원본을 통째로 복사해 덮어쓴다(자리·폰트 그대로).
+        deck = s.tpl.add_visit(prs, insert_idx, s.slide_cm)
         info_text = _render_label(date_str, s.visit,
                                   getattr(s, "label_fp", None),
                                   getattr(s, "visit_word", None))
+    slide = deck[s.tpl.main_no]           # 차수 장 — 십자뷰와 노트가 사는 곳
     # 검은 마스크(MASK_*)는 **모든 경우** 제거한다 (2026-08-12 결정).
     # 근거: ① 사진을 창 크기로 구워 넣어 초과가 없고, ② 슬라이드 배경
     # 자체가 검정(000000)이라 시각적으로 동일하며, ③ 수제 레이아웃 상속
@@ -4492,15 +4405,12 @@ def _compose_deck(s, pl_plan: dict, tx, date_str: str, ppt_name: str) -> None:
                           key=lambda e: e["slot"] != Z_TOP_SLOT)
     reps = [(e["slot"], _photo(s, s.bins[e["slot"]][0])) for e in slot_entries if not e["empty"]]
     jobs = [(p, s.slot_windows[k], p.editor, p.flip_v, s.tmp / f"bake_{k}.jpg") for k, p in reps]
-    if s.mode == "first" and CASE_ANCHORS:
-        jobs += [(_photo(s, pid), CASE_ANCHORS[c].window, _face_editor(s, c), False,
-                  s.tmp / f"bake_face_{c}.jpg")
-                 for c, pid in _face_slots_json(s).items() if c in CASE_ANCHORS]
-        for k, p in reps:
-            a = CASE_ANCHORS.get(_cell_key(cfg.case_deck.intraoral_slides.get(k, 0), "FULL"))
-            if a is not None:
-                jobs.append((p, a.window, _intraoral_state(p.editor, s.slot_windows[k], a.window),
-                             p.flip_v, s.tmp / f"bake_io_{k}.jpg"))
+    here = {c: a.window for c, a in s.tpl.anchors.items() if a.slide in deck}
+    jobs += [(_photo(s, pid), here[c], _face_editor(s, c), False, s.tmp / f"bake_face_{c}.jpg")
+             for c, pid in _face_slots_json(s).items() if c in here]
+    jobs += [(p, here[c], _intraoral_state(p.editor, s.slot_windows[k], here[c]),
+              p.flip_v, _io_bake(s, k, c))
+             for k, p in reps for k2, c in s.tpl.io_cells if k2 == k and c in here]
     _prebake(jobs)
     for entry in slot_entries:
         if entry["empty"]:
@@ -4526,7 +4436,10 @@ def _compose_deck(s, pl_plan: dict, tx, date_str: str, ppt_name: str) -> None:
         # 나중에 어느 쪽이 진짜인지 다투게 된다.
         baked, bwh = _bake_window(photo, win, photo.editor, photo.flip_v,
                                   s.tmp / f"bake_{slot}.jpg")
-        if baked:
+        if slot in s.tpl.absent:
+            # 이 양식의 차수 장에는 이 자리가 없다 — 사진은 파일로만 남긴다
+            tx.stage_file(baked or photo.path, entry["file"])
+        elif baked:
             # 창에 맞춰 구웠으므로 창 그대로 넣는다 — cover-fit 에 맡기면
             # 구운 파일의 정수 픽셀 비율로 크기를 다시 셈해 직전 차수
             # 사진과 0.01cm 어긋나 보인다.
@@ -4548,7 +4461,7 @@ def _compose_deck(s, pl_plan: dict, tx, date_str: str, ppt_name: str) -> None:
     # 날짜 칸을 검수 화면에서 고쳐 썼으면 그쪽이 이긴다
     _write_visit_label(slide, s.note_overrides.get(CD.NOTE_DATE) or info_text,
                    None if inherit else getattr(s, "label_style", None),
-                   pin=not inherit)
+                   pin=not inherit, tpl=s.tpl)
     # 차수 노트 — 채운 칸이 있는 박스만 건드린다(양식의 안내문을 함부로 지우지 않는다)
     # 자동 계산 기본값·오버레이 수정본이 함께 나간다 — 화면 미리보기와
     # 결과물이 같아야 한다
@@ -4568,17 +4481,12 @@ def _compose_deck(s, pl_plan: dict, tx, date_str: str, ppt_name: str) -> None:
         if st_style:
             CD.style_note_box(slide, CD.NOTE_STATUS, st_style)
 
-    # 3) 얼굴. 케이스 덱이면 배정된 자리에 먼저 놓고, 거기서 구운 사본을
-    #    파일로도 저장한다 — 슬라이드와 폴더가 같은 그림이어야 한다.
-    face_bakes: dict[str, Path] = {}
-    if s.mode == "first" and CASE_ANCHORS:
-        face_bakes = _place_faces(prs, s)
-        # 구내 한 장짜리 슬라이드(12~16)
-        _place_intraoral(prs, s)
-        # 검수 화면에서 끌어 옮긴 계측선을 실제 도형에 반영한다
-        _apply_line_moves(prs, s)
-        # 양식 첫 장(환자정보)을 이 환자의 값으로 채운다
-        _fill_patient_info(prs, s)
+    # 3) 차수 장 말고 나머지 장. 얼굴은 여기서 구운 사본을 파일로도 저장한다 —
+    #    슬라이드와 폴더가 같은 그림이어야 한다.
+    face_bakes = _place_faces(deck, s)
+    _place_intraoral(deck, s)
+    _apply_line_moves(deck, s)      # 검수 화면에서 끌어 옮긴 계측선
+    _fill_patient_info(deck, s)
     for pid, fe in zip(s.face, pl_plan["faces"]):
         photo = _photo(s, pid)
         tx.stage_file(face_bakes.get(pid) or photo.path, fe["file"])
@@ -5263,13 +5171,8 @@ def _note_sizes() -> dict:
 
 
 def _apply_note_sizes() -> None:
-    """설정 크기를 case_deck 상수와 화면 레이아웃(NOTE_BOXES)에 반영한다."""
-    sizes = _note_sizes()
-    CD.apply_note_sizes(sizes)
-    for k, v in sizes.items():
-        if k in NOTE_BOXES and v:
-            NOTE_BOXES[k]["size_pt"] = float(v)
-            NOTE_BOXES[k].setdefault("font", {})["size_pt"] = float(v)
+    """설정한 노트 글자 크기를 양식의 자리표에 반영한다 — 화면과 생성이 함께 따라온다."""
+    TPL.apply_note_sizes(_note_sizes())
 
 
 def _prefs_json() -> dict:
@@ -5281,8 +5184,8 @@ def _prefs_json() -> dict:
             "ppt_pattern_default": cfg.naming.ppt_pattern,
             "label_format": _label_format(),
             "copy_shapes": _copy_shapes(),
-            "note_sizes": {k: CD.NOTE_WINDOWS[k]["size_pt"]
-                           for k in NOTE_SIZE_KEYS},
+            "note_sizes": {k: v["size_pt"] for k, v in TPL.note_boxes.items()
+                           if k in NOTE_SIZE_KEYS},
             "letterbox_color": _letterbox_color()}
 
 

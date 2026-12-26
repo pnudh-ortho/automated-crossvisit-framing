@@ -19,6 +19,8 @@ import pytest
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "backend"))
 
 import case_deck as CD  # noqa: E402
+import config as C  # noqa: E402
+import deck_template as DT  # noqa: E402
 from template import load_presentation  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -28,10 +30,6 @@ CASE_TEMPLATE = ROOT / "templates" / "case_template.pptx"
 CROSS_TEMPLATE = ROOT / "templates" / "intraoral_template.pptx"
 
 KEEP_SLIDES = 16
-NOTE_SLIDE_NO = 30
-FACE_SLIDES = [4, 5, 6, 7, 8, 9]
-BIG_SLIDES = [10, 11]
-INTRAORAL_SLIDES = [12, 13, 14, 15, 16]
 
 pytestmark = pytest.mark.skipif(
     not (CASE_TEMPLATE.exists() and CROSS_TEMPLATE.exists()),
@@ -39,22 +37,22 @@ pytestmark = pytest.mark.skipif(
 )
 
 
+def _template():
+    cfg = C.load_config()
+    return DT.DeckTemplate(cfg.resolve(cfg.paths.deck_template), cfg.slot_by_class)
+
+
 @pytest.fixture(scope="module")
 def deck(tmp_path_factory):
     out = tmp_path_factory.mktemp("deck") / "case.pptx"
-    prs = CD.build_first_visit_deck(
-        CASE_TEMPLATE, CROSS_TEMPLATE, out,
-        keep_slides=KEEP_SLIDES, note_slide_no=NOTE_SLIDE_NO,
-        cross_drop_shapes={"INFO_BOX"},
-    )
+    prs, _slides = _template().build_first(out)
     prs.save(str(out))
     return out
 
 
 def test_anchors_are_read_from_template():
     """자리 종류가 템플릿 기하에서 바르게 유도되는가."""
-    prs = load_presentation(CASE_TEMPLATE)
-    anchors = CD.read_deck_anchors(prs, FACE_SLIDES, BIG_SLIDES, INTRAORAL_SLIDES)
+    anchors = {(a.slide, a.pos): a for a in _template().anchors.values()}
 
     # 4~6은 좌우로 갈라진 두 자리
     for n in (4, 5, 6):
@@ -74,7 +72,7 @@ def test_anchors_are_read_from_template():
         assert (n, "L") not in anchors and (n, "C") not in anchors
 
     # 구내 5장은 전면 한 자리씩 — 도형이 없는 슬라이드는 앞 슬라이드에서 물려받는다
-    for n in INTRAORAL_SLIDES:
+    for n in range(12, 17):
         assert (n, "FULL") in anchors, f"slide {n}"
 
 
@@ -82,7 +80,7 @@ def test_deck_shape_and_cross_view(deck):
     prs = load_presentation(deck)
     assert len(prs.slides) == KEEP_SLIDES + 1
 
-    cross = prs.slides[CD.cross_slide_index(prs)]
+    cross = prs.slides[len(prs.slides) - 1]
     names = {sh.name for sh in cross.shapes}
 
     # 십자뷰 5슬롯이 얹혔는가
@@ -96,7 +94,7 @@ def test_deck_shape_and_cross_view(deck):
 
 def test_all_four_note_boxes_exist_and_round_trip(deck, tmp_path):
     prs = load_presentation(deck)
-    cross = prs.slides[CD.cross_slide_index(prs)]
+    cross = prs.slides[len(prs.slides) - 1]
 
     vals = {
         CD.NOTE_DATE: "26.07.31 (초진 A)",
@@ -111,7 +109,7 @@ def test_all_four_note_boxes_exist_and_round_trip(deck, tmp_path):
     prs.save(str(out))
 
     reopened = load_presentation(out)
-    cross2 = reopened.slides[CD.cross_slide_index(reopened)]
+    cross2 = reopened.slides[len(reopened.slides) - 1]
     for name, text in vals.items():
         assert CD.get_note_text(cross2, name) == text, name
 

@@ -36,7 +36,7 @@ NAME, HOSP, ORTHO = "자리검사", "111222555", "54325"
 IDS = N.Identifiers(NAME, HOSP, ORTHO)
 FOLDER = N.folder_name(IDS, M.cfg.naming.folder_pattern)
 
-pytestmark = pytest.mark.skipif(not M.CASE_ANCHORS, reason="케이스 양식이 없습니다")
+pytestmark = pytest.mark.skipif(not M.TPL.anchors, reason="케이스 양식이 없습니다")
 
 
 def _synth(tag, seed):
@@ -113,7 +113,7 @@ def test_slides_carry_meaning_labels():
     # 한 슬라이드의 자리들은 같은 라벨을 공유한다
     for n, labels in by_slide.items():
         assert len(labels) == 1, f"슬라이드 {n}의 라벨이 갈립니다: {labels}"
-    for n, want in M.cfg.case_deck.slide_labels.items():
+    for n, want in M.TPL.labels.items():
         if n in by_slide:
             assert by_slide[n] == {want}, f"슬라이드 {n}"
 
@@ -168,7 +168,7 @@ def test_commit_places_faces_on_assigned_slides(session_with_faces, patient):
     assert client.post(f"/api/commit/{sid}?allow_missing=true").status_code == 200
 
     prs = T.load_presentation(patient / N.ppt_filename(IDS, M.cfg.naming.ppt_pattern))
-    assert len(prs.slides) == M.cfg.case_deck.keep_slides + 1
+    assert len(prs.slides) == len(M.TPL.slides)
 
     def placed(n):
         return sorted(sh.name for sh in prs.slides[n - 1].shapes
@@ -181,14 +181,14 @@ def test_commit_places_faces_on_assigned_slides(session_with_faces, patient):
     assert placed(5) == [] and placed(6) == []  # 배정 안 한 자리는 그대로 둔다
 
     # 얼굴 사진 이름은 구내 슬롯으로 오인되면 안 된다(ppt_reader가 창을 못 찾아 건너뛴다)
-    cross = prs.slides[CD.cross_slide_index(prs)]
+    cross = prs.slides[len(prs.slides) - 1]
     assert not any(sh.name.startswith("PHOTO_FACE_") for sh in cross.shapes)
 
 
 # ── 상자 순서가 곧 양식 순서 ───────────────────────────────────────────────
 # 이 단계의 약속은 "얼굴 상자의 n번째 사진 → 양식의 n번째 자리" 하나다. 그 대응이
 # 분류할 때 한 번만 만들어져서, 상자를 바꿔도 자리가 따라오지 않았다.
-ORDER = M.cfg.case_deck.face_auto_order
+ORDER = M.TPL.face_order
 
 
 def _slots(sid):

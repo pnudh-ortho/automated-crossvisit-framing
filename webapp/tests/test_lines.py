@@ -16,20 +16,21 @@ sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "backend"))
 
 import main as M  # noqa: E402
 
-pytestmark = pytest.mark.skipif(not M.CASE_LINES, reason="양식에 계측선이 없습니다")
+CASE_LINES = M._slide_lines((n, sl) for n, _t, sl in M.TPL.source_slides())
+pytestmark = pytest.mark.skipif(not CASE_LINES, reason="양식에 계측선이 없습니다")
 
 
 def test_lines_are_read_with_endpoints():
     """선은 도형 상자 + flip 으로 끝점이 정해진다 — 대각선도 방향이 살아야 한다."""
-    assert set(M.CASE_LINES) == {10, 11, 15, 16}, sorted(M.CASE_LINES)
-    ln = [x for x in M.CASE_LINES[16] if x["y1"] == x["y2"]][0]   # 가로선
+    assert set(CASE_LINES) == {10, 11, 15, 16}, sorted(CASE_LINES)
+    ln = [x for x in CASE_LINES[16] if x["y1"] == x["y2"]][0]   # 가로선
     assert ln["x1"] < ln["x2"] and ln["width_pt"]
     # flip 이 걸린 대각선(s11)도 두 끝이 서로 다르다
-    diag = [x for x in M.CASE_LINES[11] if x["x1"] != x["x2"] and x["y1"] != x["y2"]]
+    diag = [x for x in CASE_LINES[11] if x["x1"] != x["x2"] and x["y1"] != x["y2"]]
     assert diag, "대각선이 없다 — 전제 확인 필요"
     for d in diag:
         assert (d["x1"], d["y1"]) != (d["x2"], d["y2"])
-    print(f"PASS 선 읽기 {[(k, len(v)) for k, v in sorted(M.CASE_LINES.items())]}")
+    print(f"PASS 선 읽기 {[(k, len(v)) for k, v in sorted(CASE_LINES.items())]}")
 
 
 def test_unknown_line_rejected():
@@ -44,7 +45,7 @@ def test_unknown_line_rejected():
 def test_move_round_trip_and_reset():
     s = M.Session("first", None, "A")
     M.SESSIONS[s.id] = s
-    key = M.CASE_LINES[16][0]["id"]
+    key = CASE_LINES[16][0]["id"]
     M.lines_set(M.LinesReq(session_id=s.id, moves={key: [1.5, -0.5]}))
     assert s.line_moves[key] == [1.5, -0.5]
     M.lines_set(M.LinesReq(session_id=s.id, moves={key: None}))
@@ -57,15 +58,15 @@ def test_apply_moves_shifts_the_real_shape():
     import config as C
     import template as T
     cfg = C.load_config()
-    prs = T.load_presentation(cfg.resolve(cfg.paths.case_template_pptx))
-    ln = M.CASE_LINES[16][0]
+    prs = T.load_presentation(cfg.resolve("../templates/case_template.pptx"))
+    ln = CASE_LINES[16][0]
     slide = prs.slides[15]
     shape = next(sh for sh in slide.shapes if sh.name == ln["name"])
     before = (shape.left, shape.top, shape.width, shape.height)
 
     s = M.Session("first", None, "A")
     s.line_moves = {ln["id"]: [2.0, -1.0]}
-    assert M._apply_line_moves(prs, s) == 1
+    assert M._apply_line_moves({16: slide}, s) == 1
 
     after = (shape.left, shape.top, shape.width, shape.height)
     assert after[0] - before[0] == pytest.approx(2.0 * M.EMU_PER_CM, abs=2)

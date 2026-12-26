@@ -55,7 +55,7 @@ def main():
     img_path = OUT_DIR / "sample.jpg"
     photo_wh = make_image(img_path)
 
-    prs = T.load_presentation(cfg.resolve(cfg.paths.template_pptx))
+    prs = T.load_presentation(cfg.resolve("../templates/intraoral_template.pptx"))
     slide = prs.slides[0]
     slot_windows = {n: T.shape_window_cm(T.find_shape(slide, n))
                     for n in cfg.ppt.slot_names}

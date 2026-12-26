@@ -42,7 +42,7 @@ def main():
     OUT_DIR.mkdir(parents=True, exist_ok=True)
 
     # 1) 템플릿 검증
-    tmpl_path = cfg.resolve(cfg.paths.template_pptx)
+    tmpl_path = cfg.resolve("../templates/intraoral_template.pptx")
     prs = T.load_presentation(tmpl_path)
     summary = T.validate_template(prs, cfg)
     print("템플릿 요약:", summary)
@@ -113,7 +113,7 @@ def main():
 
     # 5) 재진: 템플릿 슬라이드 임포트 (구내 시퀀스 뒤, 다른 슬라이드 앞 위치)
     n_before = W.count_slides(v)
-    new_slide = W.import_template_slide(v, prs, insert_index=1)
+    new_slide = W.clone_slide(v, prs.slides[0], 1)
     assert W.count_slides(v) == n_before + 1
     # 임포트된 슬라이드에도 슬롯 앵커가 존재해야(깨끗한 템플릿)
     new_names = [sh.name for sh in v.slides[1].shapes]
