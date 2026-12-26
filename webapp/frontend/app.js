@@ -4568,17 +4568,21 @@ el("btn-toproc").onclick = async () => {
   const b = el("btn-toproc"), label = b.textContent;
   const todo = SLOTS.map(s => s.key).filter(k => primaryOf(k));
   b.disabled = true;
-  // 진행 막대 — 슬롯을 차례로 정합하며 채운다. 남은 시간은 지금까지 걸린 평균으로.
+  // 진행 막대 — 슬롯을 차례로 정합하며 채운다. 남은 시간은 지금까지 걸린 평균으로 끝나는
+  // 때(eta)를 어림해 1초마다 줄이고, 한 장이 끝날 때마다 다시 어림한다. 첫 장 전에는 잴 것이 없다.
   const prog = el("reg-progress"), stat = el("pre-stat");
   const info = visitInfo(), basis = info && info.basis ? info.basis : "";
   const t0 = performance.now(), done = [];
+  let eta = 0;
+  const leftText = () => eta ? ` · 약 ${Math.max(1, Math.ceil((eta - performance.now()) / 1000))}초 남음` : "";
+  const tick = setInterval(() => { const n = el("reg-left"); if(n) n.textContent = leftText(); }, 1000);
   const draw = (i, cur) => {
     if(!prog) return;
-    const avg = done.length ? (performance.now() - t0) / done.length : 0;
-    const left = avg ? Math.max(1, Math.round(avg * (todo.length - done.length) / 1000)) : null;
+    const now = performance.now(), rest = todo.length - done.length;
+    eta = done.length && rest ? now + (now - t0) / done.length * rest : 0;
     prog.hidden = false;
     prog.innerHTML = `<div class="l"><span><b>${basis ? basis + "에 정합하는 중" : "정합하는 중"}</b> · 같은 치아가 같은 자리에 오도록 맞춥니다</span>` +
-      `<span>${done.length} / ${todo.length}${left !== null ? ` · 약 ${left}초 남음` : ""}</span></div>` +
+      `<span>${done.length} / ${todo.length}<span id="reg-left">${leftText()}</span></span></div>` +
       `<div class="bar"><i style="width:${Math.round(done.length / todo.length * 100)}%"></i></div>` +
       `<div class="pips">` + todo.map(k => `<span class="pip${done.includes(k) ? " ok" : k === cur ? " run" : ""}">` +
         `${done.includes(k) ? "✓ " : k === cur ? "● " : ""}${slotNm(k)}</span>`).join("") + `</div>`;
@@ -4601,6 +4605,7 @@ el("btn-toproc").onclick = async () => {
   }catch(e){
     preMsg(`정합에 실패했습니다: ${e.message}`, "err");
   }finally{
+    clearInterval(tick);
     b.disabled = false; b.textContent = label;
     if(prog) prog.hidden = true;
     if(stat) stat.hidden = false;
