@@ -80,6 +80,13 @@
   <section class="content">
 
     <div class="view on" data-view="setup">
+      <!-- 저장 위치 — 여기서 고른 폴더의 환자가 아래 목록에 뜬다. 목록보다 위에, 가로를 다 써서
+           경로가 접히지 않게 둔다. -->
+      <div class="rootline">
+        <span class="lbl">저장 위치</span>
+        <div class="rootbar" title="저장 위치"><svg class="i" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/></svg><select class="ident rootsel" id="root-sel" title="저장 위치 고르기"></select><span class="rootshow" id="root-show" aria-hidden="true"></span></div>
+        <button class="btn" id="btn-root" title="저장 위치 더하기">＋ 추가</button>
+      </div>
       <div class="setup">
         <!-- 목록과 그 아래 예고 버튼. 버튼은 카드 밖에 둔다 — 목록을 다시 그릴 때
              카드 안은 통째로 갈아끼워지므로 안에 두면 매번 사라진다. -->
@@ -88,23 +95,15 @@
             <label class="find-wrap"><svg class="i" viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg><input class="find" id="find" autocomplete="off" placeholder="이름 · 번호 · 폴더 검색"></label>
             <button class="btn primary" id="btn-new-pt">＋ 새 환자</button>
           </div>
-          <!-- 두 줄 도구 — 왼쪽 홈화면이 두 줄을 차지하고, 윗줄은 저장 위치 + 추가,
-               아랫줄은 정렬 + 새로고침. 저장 위치 이름이 길어도 접히지 않는다. -->
-          <div class="tb2">
+          <div class="tbrow">
             <button class="btn home" id="btn-home" title="검색과 선택을 지우고 환자 목록으로 돌아갑니다"><svg class="i" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 11 12 4l9 7v9a1 1 0 0 1-1 1h-5v-6H9v6H4a1 1 0 0 1-1-1z"/></svg></button>
-            <div class="tbrow">
-              <div class="rootbar" title="저장 위치"><svg class="i" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/></svg><select class="ident rootsel" id="root-sel" title="저장 위치 고르기"></select><span class="rootshow" id="root-show" aria-hidden="true"></span></div>
-              <button class="btn" id="btn-root" title="저장 위치 더하기">＋</button>
-            </div>
-            <div class="tbrow">
-              <select class="sort" id="sort" title="정렬">
-                <option value="new">최신순</option>
-                <option value="old">오래된순</option>
-                <option value="az">폴더 이름 ↑</option>
-                <option value="za">폴더 이름 ↓</option>
-              </select>
-              <button class="btn" id="btn-refresh" title="새로고침"><svg class="i" viewBox="0 0 24 24" aria-hidden="true"><path d="M21 12a9 9 0 1 1-2.6-6.4M21 3v6h-6"/></svg></button>
-            </div>
+            <select class="sort" id="sort" title="정렬">
+              <option value="new">최신순</option>
+              <option value="old">오래된순</option>
+              <option value="az">폴더 이름 ↑</option>
+              <option value="za">폴더 이름 ↓</option>
+            </select>
+            <button class="btn" id="btn-refresh" title="새로고침"><svg class="i" viewBox="0 0 24 24" aria-hidden="true"><path d="M21 12a9 9 0 1 1-2.6-6.4M21 3v6h-6"/></svg></button>
           </div>
           <div class="card plist" id="plist"></div>
           <!-- 진행 방식 선택. 켜면 오른쪽 카드가 그 모습으로 다시 그려진다 —
