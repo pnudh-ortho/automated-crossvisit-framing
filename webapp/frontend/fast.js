@@ -189,11 +189,10 @@ async function fastFolderSession(){
   if(fi) fi.classList.remove("attn");
   if(SESSION) return SESSION;          // 이미 열렸다 — 이름은 fastSyncNames 가 맞춘다
   const prefix = el("fl-pfx-on").checked ? el("fl-prefix").value.trim() : "";
-  const r = await api("/api/fl/session", {method: "POST",
+  const who = sessionWho();
+  return startSessionFor(who, await api("/api/fl/session", {method: "POST",
     headers: {"Content-Type": "application/json"},
-    body: JSON.stringify({folder, prefix})});
-  startSession(r);
-  return r;
+    body: JSON.stringify({folder, prefix})}));
 }
 
 /* 저장할 폴더 고르기.

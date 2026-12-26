@@ -2433,26 +2433,41 @@ async function clearStaged(pool){
   }catch(e){ stageMsg(e.message, "err"); }
 }
 
-async function ensureSession(){
+/* 지금 화면이 다루는 환자. 응답을 기다리는 사이 다른 환자로 넘어갔는지 이 값으로 안다 —
+   늦게 온 앞 환자의 세션을 그대로 열면 뒤 환자의 사진이 앞 환자 작업에 섞인다. */
+const sessionWho = () => picked ? picked.folder : "";
+let PENDING = null;                    // 만드는 중인 세션 {who, job}
+function ensureSession(){
   // 세션을 만드는 중에 또 부르면(기준·오늘 칸에 연달아 떨어뜨림) 같은 약속을 기다린다
-  if(ensureSession.pending) return ensureSession.pending;
-  ensureSession.pending = ensureSessionOnce();
-  try{ return await ensureSession.pending; }
-  finally{ ensureSession.pending = null; }
+  const who = sessionWho();
+  if(PENDING?.who !== who){
+    const mine = PENDING = {who, job: ensureSessionOnce()};
+    mine.job.catch(() => {}).finally(() => { if(PENDING === mine) PENDING = null; });
+  }
+  return PENDING.job;
+}
+/* 만든 세션을 연다 — 그 사이 다른 환자로 넘어갔으면 열지 않고 서버에서도 버린다 */
+function startSessionFor(who, r){
+  if(sessionWho() !== who){
+    closeServerSession(r.session_id);
+    throw new Error("다른 환자로 넘어가 사진을 넣지 않았습니다");
+  }
+  startSession(r);
+  return r;
 }
 async function ensureSessionOnce(){
   if(FAST && !picked) return fastFolderSession();
   if(SESSION && SESSION.folder === picked.folder) return SESSION;
   const err = el("vc-err");
   if(err && err.textContent) throw new Error(err.textContent);
-  const r = await api("/api/session", {method:"POST",
+  const who = sessionWho();
+  return startSessionFor(who, await api("/api/session", {method:"POST",
     headers:{"Content-Type":"application/json"},
-    body: JSON.stringify({folder: picked.folder, fast: FAST, ...visitOverride()})});
-  startSession(r);
-  return r;
+    body: JSON.stringify({folder: who, fast: FAST, ...visitOverride()})}));
 }
 
 async function addFiles(files, pool){
+  const who = sessionWho();
   stageMsg(`${files.length}장 올리는 중…`, "busy");
   try{
     await ensureSession();
@@ -2461,6 +2476,7 @@ async function addFiles(files, pool){
     const url = FAST ? `/api/fl/photos/${SESSION.session_id}?pool=${pool || "cur"}`
                      : `/api/photos/${SESSION.session_id}`;
     const r = await api(url, {method:"POST", body: fd});
+    if(sessionWho() !== who) return;   // 올리는 사이 다른 환자로 넘어갔다 — 그 화면을 덮지 않는다
     STAGED = r.photos;
     if(FAST) REVIEW = r.review;
     stageMsg("");
@@ -2469,7 +2485,7 @@ async function addFiles(files, pool){
     // 세션이 열리자마자(사진이 없을 때) 한 번 받아 두므로 여기서 갱신하지
     // 않으면 새로고침 전까지 작업일이 박혀 보인다.
     loadNotes();
-  }catch(e){ stageMsg(e.message, "err"); }
+  }catch(e){ if(sessionWho() === who) stageMsg(e.message, "err"); }
 }
 
 async function dropStaged(pid){
