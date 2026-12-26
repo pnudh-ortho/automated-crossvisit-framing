@@ -8,6 +8,7 @@
 <!-- 저장된 테마를 렌더 전에 적용 — 새로고침 때 흰 화면이 번쩍이지 않게 -->
 <script>try{document.documentElement.dataset.theme=localStorage.getItem("crocs-theme")||"light";}catch(e){}</script>
 <link rel="stylesheet" href="/static/style.css">
+<script src="/static/slide.js"></script>
 </head>
 <body>
 
@@ -30,6 +31,7 @@
   <button class="hb" id="btn-log"><svg class="i" viewBox="0 0 24 24" aria-hidden="true"><path d="M5 4h14v16H5zM8 9h8M8 13h8M8 17h5"/></svg><span class="lbl">업데이트 로그</span></button>
   <button class="hb" id="btn-faq"><svg class="i" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M9.5 9.5a2.5 2.5 0 1 1 3.5 2.3c-.7.4-1 .9-1 1.7M12 17h.01"/></svg><span class="lbl">FAQ</span></button>
   <a class="hb" id="btn-classic" href="/classic" title="개편 전 화면으로 잠시 돌아갑니다"><svg class="i" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 5h18v14H3zM3 10h18"/></svg><span class="lbl">기존 화면</span></a>
+  <a class="hb" id="btn-hub" href="/hub" target="crocs-hub" title="PPT Template Hub"><svg class="i" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 4h16v12H4zM4 20h16M9 4v12M9 10h11"/></svg><span class="lbl">템플릿</span></a>
   <button class="hb on" id="btn-set"><svg class="i" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.7 1.7 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.8-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-1.1-1.5 1.7 1.7 0 0 0-1.8.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.8 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.7 1.7 0 0 0 1.5-1.1 1.7 1.7 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.8.3H9a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.8V9a1.7 1.7 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1z"/></svg><span class="lbl">설정</span></button>
 </header>
 
@@ -215,7 +217,7 @@
               <div id="face-dock-note" hidden>
                 <p class="dsub" id="fi-sub"></p>
                 <div class="nfields" id="fi-fields"></div>
-                <p class="tip">비워 두면 양식의 안내 문구가 그대로 남습니다</p>
+                <p class="tip" id="fi-tip">비워 두면 양식의 안내 문구가 그대로 남습니다</p>
               </div>
               <div id="face-dock-photo">
               <canvas id="face-canvas" width="508" height="700"></canvas>
@@ -230,7 +232,7 @@
                 <button class="btn ghost" id="fed-reset-raw" title="조정을 모두 지우고 원본을 창에 그대로 맞춥니다 (회전 0° · 배율 100% · 이동 0)">raw로 초기화</button>
                 <button class="btn ghost" id="fed-reset" title="프레이밍 모델이 잡아 준 첫 구도로 되돌립니다 (회전은 0°에서 시작)">initial-fit으로 초기화</button>
               </div>
-              <h3 class="sep">얼굴 사진<span class="aux" id="face-pool-n"></span>
+              <h3 class="sep"><span id="face-pool-t">얼굴 사진</span><span class="aux" id="face-pool-n"></span>
                 <button type="button" class="minibtn" id="face-auto" title="촬영순 순서대로 자리를 다시 채웁니다">자동 배치</button></h3>
               <div class="pool" id="face-pool"></div>
               <div class="mirrornote" id="face-mirror"></div>
@@ -288,6 +290,7 @@
     <label class="fld"><span>교정과 환자번호</span>
       <input id="f-ortho" inputmode="numeric" autocomplete="off"></label>
   </div>
+  <label class="fld" id="f-tpl-row" hidden><span>템플릿</span><select id="f-tpl"></select></label>
   <p class="preview" id="f-preview">만들어질 폴더 <b>—</b></p>
   <p class="err" id="new-err"></p>
   <menu>

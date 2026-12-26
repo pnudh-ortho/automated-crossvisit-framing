@@ -185,12 +185,21 @@ const ED = {slot:null, dx:0, dy:0, scale:1, angle:0, bright:0,
 
 function drawBoard(){
   boardEl.innerHTML = ""; segEl.innerHTML = "";
+  // 사용자가 만든 템플릿은 십자가 아닐 수 있다 — 칸을 실제 자리에 놓는다
+  const free = !FAST && CASE && CASE.made && SESSION && SESSION.windows;
+  boardEl.classList.toggle("free", !!free);
+  if(free){ for(const r of (CASE.recall || []).filter(x => x.slide === CASE.main)) boardEl.appendChild(recallCell(r)); }
   for(const k of Object.keys(slotCanvas)) delete slotCanvas[k];
   for(const s of SLOTS){
     const p = primaryOf(s.key);
+    if(free && !CASE.main_slots.includes(s.key)) continue;
     const cell = document.createElement("button");
     cell.className = "cell" + (p ? "" : " void");
     cell.style.gridArea = s.area;
+    if(free){
+      const w = SESSION.windows[s.key], sl = (NOTES && NOTES.slide) || {w: CASE.slide_w, h: CASE.slide_h};
+      cell.style.cssText = `left:${w.x / sl.w * 100}%;top:${w.y / sl.h * 100}%;width:${w.w / sl.w * 100}%;height:${w.h / sl.h * 100}%`;
+    }
     if(p){
       const cv = document.createElement("canvas");
       fitCanvas(cv, s.key);
@@ -218,6 +227,7 @@ function drawBoard(){
   if(ED.slot && primaryOf(ED.slot)) pick(ED.slot);
   else { const f = SLOTS.find(x => primaryOf(x.key)); if(f) pick(f.key); }
   syncBoardShape();    // 판 비율은 그 덱의 슬라이드를 따른다
+  if(free){ drawBoardExtras(); drawArt(boardEl, CASE.main); }
   drawNoteOverlay();   // 판을 다시 그리면 오버레이도 날아간다
   drawPeekBadge();     // 배지도 같이 날아간다 — 켜져 있으면 다시 세운다
 }
@@ -1076,7 +1086,7 @@ async function flipPhoto(pid, on){
 /* 얼굴 트레이 — 초진이면 케이스 양식의 자리(정면뷰 좌·우 …)를 점선으로 미리 그린다.
    자리마다 놓인 사진이 있으면 그 사진을, 없으면 이름만. 자리에 안 든 얼굴은 그 아래. */
 function faceTrayHtml(list){
-  const cells = (CASE && CASE.enabled && SESSION && SESSION.mode === "first") ? faceCells() : [];
+  const cells = faceTabOpen() ? faceCells().filter(c => !isManual(c.cell)) : [];
   const slots = (REVIEW && REVIEW.face_slots) || {};
   const placed = new Set(Object.values(slots));
   const head = `<div class="bin-h">얼굴 <span class="code">FACE</span><span class="hr">` +
@@ -2551,7 +2561,7 @@ async function openSession(body, errId){  // 새 환자 모달 전용
     // 새 환자는 이 길에서 곧바로 세션이 열린다 — 켜 둔 진행 방식을 함께 보낸다.
     const r = await api("/api/session", {method:"POST",
       headers:{"Content-Type":"application/json"},
-      body: JSON.stringify({...body, fast: FAST})});
+      body: JSON.stringify({...body, fast: FAST, template: el("f-tpl").value || null})});
     dlg().close();
     startSession(r);
     picked = {folder: r.folder, name: r.ids.name, hospital_id: r.ids.hospital_id,
@@ -2585,6 +2595,7 @@ function startSession(r){
   }
   if(SESSION && SESSION.session_id !== r.session_id) closeServerSession(SESSION.session_id);
   SESSION = r;
+  if(r.case) CASE = r.case;        // 이 환자의 템플릿 — 장과 자리가 템플릿마다 다르다
   // 모드는 세션에 박힌다. 진행 중에 바꾸려면 세션을 버려야 한다 — 이미 잡아 둔
   // 구도·기준영상이 다른 규칙 위에서 계산된 값이기 때문이다.
   setFast(!!r.fast);
@@ -2663,7 +2674,13 @@ const faceCells   = () => (CASE && CASE.cells)   || [];
 const faceMirrors = () => (CASE && CASE.mirrors) || [];
 const faceSlots   = () => (REVIEW && REVIEW.face_slots) || {};
 const facePhotos  = () => (REVIEW && REVIEW.face) || [];
-const facePhoto   = pid => facePhotos().find(p => p.id === pid) || null;
+const facePhoto   = pid => facePhotos().find(p => p.id === pid) || otherPhotos().find(p => p.id === pid) || null;
+/* 어느 상자에도 없는 사진 — 직접 넣는 칸이 있는 템플릿에서만 고를 거리로 보인다 */
+function otherPhotos(){
+  if(!(CASE && CASE.manual && CASE.manual.length)) return [];
+  return (STAGED || []).filter(p => !p.slot || p.slot === EXTRA_BIN);
+}
+const EXTRA_BIN = "EXTRA";
 const faceAll     = () => [...faceCells(), ...faceMirrors()];
 
 function slideName(c){ return c.label || `슬라이드 ${c.slide}`; }
@@ -2671,9 +2688,10 @@ function slideName(c){ return c.label || `슬라이드 ${c.slide}`; }
 function mirrorSourceName(c){
   const src = c && c.from ? cellOf(c.from) : null;
   if(!src) return c && c.from ? c.from : "";
+  if(CASE.made) return `${src.slide}번 장 ${src.pos}`;
   return `${slideName(src)} ${posName(src.pos)}(${src.slide}번 슬라이드 ${posName(src.pos)} 사진)`;
 }
-const posName = p => p === "L" ? "좌측" : p === "R" ? "우측" : p === "C" ? "중앙" : "전체";
+const posName = p => CASE && CASE.made ? p : p === "L" ? "좌측" : p === "R" ? "우측" : p === "C" ? "중앙" : "전체";
 /* TEMPLATE 탭은 양식에서 그대로 가져오는 슬라이드 전체를 훑는다 — 사진 자리가
    없는 장(표지·구내 개별 등)도 넘겨 보며 계측선을 손볼 수 있어야 하기 때문이다. */
 const faceSlideNos = () => ((CASE && CASE.slides && CASE.slides.length)
@@ -2757,8 +2775,8 @@ function faceFit(cv, c, fallbackW){
   return {w, h, k: w / (c.w * facePpc())};
 }
 
-function drawFaceComposite(ctx, W, H, img, st, k, border, flipV, bright){
-  ctx.clearRect(0, 0, W, H); ctx.fillStyle = LETTERBOX; ctx.fillRect(0, 0, W, H);
+function drawFaceComposite(ctx, W, H, img, st, k, border, flipV, bright, fill){
+  ctx.clearRect(0, 0, W, H); ctx.fillStyle = fill || LETTERBOX; ctx.fillRect(0, 0, W, H);
   if(img){
     // 6000x4000을 한 번에 줄여 그리므로 보간 품질을 명시한다(기본값은 브라우저마다 다르다)
     ctx.imageSmoothingEnabled = true;
@@ -2773,6 +2791,53 @@ function drawFaceComposite(ctx, W, H, img, st, k, border, flipV, bright){
     ctx.strokeStyle = "rgba(61,144,240,.65)"; ctx.lineWidth = 2;
     ctx.strokeRect(1, 1, W - 2, H - 2);
   }
+}
+
+/* 사용자가 만든 템플릿의 바탕 — 배경색 · 글 · 선 · 로고. 사진 칸은 그 위에 따로 얹는다.
+   글에는 지금 환자의 값이 들어간다(서버가 준 tokens). */
+function drawArt(host, n){
+  const art = CASE && CASE.made && (CASE.art || {})[n];
+  host.querySelectorAll(":scope > .art").forEach(x => x.remove());
+  if(!art) return;
+  const layer = (els, top) => {
+    const d = document.createElement("div"); d.className = "art" + (top ? " top" : "");
+    d.innerHTML = CrocsSlide.svg({els}, {size: [CASE.slide_w, CASE.slide_h], pal: {...CASE.palette, bg: art.bg}, clear: top,
+      logos: BRAND, photos: false, values: (NOTES && NOTES.tokens) || {}});
+    return d;
+  };
+  host.prepend(layer(art.els, false));
+  if((art.top || []).length) host.append(layer(art.top, true));
+}
+const artBg = n => { const a = CASE && CASE.made && (CASE.art || {})[n]; return a ? "#" + a.bg : null; };
+/* 차수 장의 구내 말고 다른 칸(파노라마 · 얼굴). 구내 판에서는 보기만 하고, 누르면 그 칸을 고치러 간다 */
+async function drawBoardExtras(){
+  for(const c of cellsOf(CASE.main)){
+    const pid = faceSlots()[c.cell], p = pid ? facePhoto(pid) : null;
+    const d = document.createElement("button"); d.type = "button"; d.className = "iocell xcell" + (p ? "" : " empty");
+    d.style.cssText = `left:${c.x / CASE.slide_w * 100}%;top:${c.y / CASE.slide_h * 100}%;width:${c.w / CASE.slide_w * 100}%;height:${c.h / CASE.slide_h * 100}%`;
+    d.onclick = () => { FSLIDE = CASE.main; FED.cell = c.cell; showTab("face"); };
+    if(p){
+      const cv = document.createElement("canvas"); d.appendChild(cv); boardEl.appendChild(d);
+      const {w, h, k} = faceFit(cv, c, FACE_CELL_W);
+      drawFaceComposite(cv.getContext("2d"), w, h, await getImg(p.thumb), faceEditorOf(c.cell), k, false, false, p.brightness, isManualTag(c) ? artBg(c.slide) : null);
+    }else{ d.textContent = posName(c.pos); boardEl.appendChild(d); }
+  }
+}
+function recallCell(r){
+  const d = document.createElement("div"); d.className = "iocell empty recall"; d.textContent = r.label;
+  d.style.cssText = `left:${r.x / CASE.slide_w * 100}%;top:${r.y / CASE.slide_h * 100}%;width:${r.w / CASE.slide_w * 100}%;height:${r.h / CASE.slide_h * 100}%`;
+  return d;
+}
+let BRAND = {};
+api("/api/templates").then(t => {
+  for(const k of t.logos) BRAND[k] = `/api/brand/${k}.png?t=${t.logo_at[k]}`;
+  TEMPLATES = t.templates; drawTplSelect();
+}).catch(() => {});
+let TEMPLATES = [];
+/* 새 환자 창의 템플릿. 하나뿐이면 고를 것이 없으므로 숨긴다 */
+function drawTplSelect(){
+  el("f-tpl-row").hidden = TEMPLATES.length < 2;
+  el("f-tpl").innerHTML = TEMPLATES.map(t => `<option value="${esc(t.id)}"${t.default ? " selected" : ""}>${esc(t.name)}</option>`).join("");
 }
 
 /* ── 구내 한 장짜리 슬라이드(12~16) ──────────────────────────────────────────
@@ -2832,7 +2897,7 @@ async function renderFaceCell(key){
   const st = key === FED.cell ? FED : faceEditorOf(key);
   const ctx = cv.getContext("2d");
   drawFaceComposite(ctx, w, h, p ? await getImg(p.thumb) : null, st, k, false,
-                    false, p ? p.brightness : 0);
+                    false, p ? p.brightness : 0, isManualTag(c) ? artBg(c.slide) : null);
   // 슬라이드 뷰에도 같은 격자를 얹는다 — 이 판은 **슬라이드의 축소판**이라,
   // 편집기에서 맞춘 구도가 실제 장에서 어떻게 앉는지 여기서 확인하게 된다.
   // 사진이 없는 빈 자리와 파생 자리(10·11)는 그대로 둔다: 잴 것이 없거나
@@ -2853,8 +2918,10 @@ function drawFaceBoard(){
   if(n === null){ board.textContent = "슬라이드가 없습니다"; return; }
   const row = cellsOf(n);
   const sheet = document.createElement("div");
-  sheet.className = "fsheet";
+  sheet.className = "fsheet" + (CASE.made ? " free" : "");
   sheet.style.aspectRatio = `${CASE.slide_w}/${CASE.slide_h}`;
+  sheet.style.setProperty("--ar", CASE.slide_w / CASE.slide_h);
+  for(const r of (CASE.recall || []).filter(x => x.slide === n)) sheet.appendChild(recallCell(r));
   for(const c of row){
     const p = slots[c.cell] ? facePhoto(slots[c.cell]) : null;
     const b = document.createElement("button");
@@ -2903,6 +2970,7 @@ function drawFaceBoard(){
   }
   drawIoCells(sheet, n);
   drawSlideLines(sheet, n);
+  drawArt(sheet, n);
   board.appendChild(sheet);
   drawInfoBoxes();
   // DOM 에 붙은 뒤에야 clientWidth 가 잡힌다 — 실제 표시 크기로 다시 그린다
@@ -2920,6 +2988,7 @@ const infoSlideOn = () => { const i = infoCfg(); return !!(i && i.enabled && FSL
 function drawInfoBoxes(){
   const board = el("face-board"); if(!board) return;
   const sheet = board.querySelector(".fsheet"); if(!sheet) return;
+  drawArt(sheet, FSLIDE);             // 칸에 적은 값이 바탕의 글에도 바로 보인다
   let layer = sheet.querySelector(".finfo");
   if(!infoSlideOn()){ if(layer) layer.remove(); return; }
   if(!layer){ layer = document.createElement("div"); layer.className = "finfo"; sheet.appendChild(layer); }
@@ -2949,11 +3018,12 @@ function drawInfoDock(){
   const photo = el("face-dock-photo"), note = el("face-dock-note");
   if(!photo || !note) return;
   const on = infoSlideOn();
-  photo.hidden = on; note.hidden = !on;
+  photo.hidden = on && !cellsOf(FSLIDE).length; note.hidden = !on;      // 사진과 글이 함께 있는 장은 둘 다 보인다
   if(!on) return;
-  el("face-dock-title").firstChild.textContent = "환자정보 · 첫 슬라이드";
+  if(photo.hidden) el("face-dock-title").firstChild.textContent = CASE.made ? slideLabelOf(FSLIDE) : "환자정보 · 첫 슬라이드";
   const box = el("fi-fields"), sub = el("fi-sub");
   const keys = (infoCfg().fields) || [];
+  const tip = el("fi-tip"); if(tip) tip.hidden = !!CASE.made;
   sub.textContent = keys.length ? "이 칸들이 왼쪽 장에 적힙니다" : "채울 칸이 없습니다";
   box.innerHTML = "";
   for(const k of keys){
@@ -3080,7 +3150,7 @@ async function pickFace(key){
   // 모델이 예측을 기각한 자리는 cover-fit 이라 사람이 잡아 줘야 한다 — 그 사실을 밝힌다
   const how = c.from ? ` · ${mirrorSourceName(c)}에 연동됩니다`
             : !pid ? " · 비어 있음"
-            : faceFraming()[key] === "model" ? "" : " · 자동 프레이밍 없음";
+            : faceFraming()[key] === "model" || isManualTag(c) ? "" : " · 자동 프레이밍 없음";
   el("face-dock-title").firstChild.textContent = `${slideName(c)} · ${posName(c.pos)}${how}`;
   if(moved){ drawFaceBoard(); drawFaceSeg(); }
   else for(const b of el("face-board").querySelectorAll(".fcell"))
@@ -3106,7 +3176,7 @@ function renderFaceEditor(){
   cv.style.aspectRatio = `${c.w}/${c.h}`;
   const {w, h, k} = faceFit(cv, c, FACE_EDIT_W);
   const ctx = cv.getContext("2d");
-  drawFaceComposite(ctx, w, h, FED.img, FED, k, true, false, FED.bright);
+  drawFaceComposite(ctx, w, h, FED.img, FED, k, true, false, FED.bright, isManualTag(c) ? artBg(c.slide) : null);
   // 파생 자리(10·11 분석)에는 안 그린다 — 여기서 고칠 수 없는 자리라, 기준선만
   // 떠 있으면 "어긋나 보이는데 왜 못 고치지" 가 된다. 게다가 그 장에는 양식
   // 계측선이 이미 얹혀 있다.
@@ -3287,7 +3357,7 @@ function drawPool(){
   const slots = faceSlots();
   const at = {};
   for(const c of faceCells()) if(slots[c.cell]) at[slots[c.cell]] = `${slideName(c)} ${posName(c.pos)}`;
-  const ps = facePhotos(), pool = el("face-pool");
+  const ps = [...facePhotos(), ...otherPhotos()], pool = el("face-pool");
   pool.innerHTML = ps.length
     ? ps.map(p => {
         const used = at[p.id];
@@ -3298,6 +3368,7 @@ function drawPool(){
       }).join("")
     : `<p class="empty">얼굴 상자가 비어 있습니다</p>`;
   const cells = faceCells();
+  const poolT = el("face-pool-t"); if(poolT) poolT.textContent = CASE.made ? "사진 " : "얼굴 사진";
   el("face-pool-n").textContent =
     ps.length ? `${cells.filter(c => slots[c.cell]).length}/${cells.length} 자리` : "";
   bindPoolDnD();
@@ -3309,7 +3380,7 @@ function drawFace(){
   drawFaceSeg(); drawFaceBoard(); drawMirrorNote(); drawPool();
   // 환자정보 장이면 오른쪽을 칸 입력으로 바꾼다(사진 노브는 쓸 데가 없다)
   drawInfoDock();
-  if(infoSlideOn()) return;
+  if(infoSlideOn() && !cellsOf(FSLIDE).length) return;
   if(FED.cell){ pickFace(FED.cell); return; }
   // 사진 자리가 없는 장(표지·계측선만 있는 장) — 편집기를 비워 둔다
   FED.img = null;
@@ -3414,6 +3485,8 @@ function syncBoardShape(){
   if(!boardEl) return;
   const sl = NOTES && NOTES.slide;
   boardEl.style.aspectRatio = (sl && sl.w && sl.h) ? `${sl.w} / ${sl.h}` : "";
+  if(sl && sl.h) boardEl.style.setProperty("--ar", sl.w / sl.h);
+  if(boardEl.classList.contains("free") && CASE) drawArt(boardEl, CASE.main);     // 글에 들어갈 값이 도착했다
 }
 
 function drawNoteOverlay(){
@@ -3737,8 +3810,11 @@ let TAB = "io";
 function faceTabOpen(){
   // fast 모드는 덱을 만들지 않는다 — 얼굴을 놓을 슬라이드 자리 자체가 없다.
   if(FAST) return false;
-  return !!(CASE && CASE.enabled && SESSION && SESSION.mode === "first");
+  return !!(CASE && CASE.enabled && SESSION && (SESSION.mode === "first" || CASE.made));
 }
+/* 사람이 직접 넣는 칸(방사선 사진 등). 얼굴과 달리 어느 사진이든 넣을 수 있다 */
+const isManualTag = c => isManual(c.cell) || (!!c.from && isManual(c.from));
+const isManual = k => !!(CASE && (CASE.manual || []).includes(k));
 const extraTabOpen = () => extraOf().length > 0;
 /* 추가 작업용 — 구내 판(pane io)을 그대로 쓰되 판 대신 캔버스가 자리를 차지하고,
    선택기에는 사진마다 칸이 하나씩 붙는다(Fastest Lap 의 얼굴과 같은 구조). */
@@ -4707,6 +4783,10 @@ async function loadPlan(){
       const xp = photoOf(x.pid);
       rows.push(planRow(xp ? xp.card || xp.thumb : null, `추가 작업용 ${i + 1}`, x.file, editorNote(x.editor, !!x.flip_v, "manual") + " · 슬라이드에 넣지 않음"));
     });
+    for(const f of p.cells || []){
+      const c = cellOf(f.cell), fp = photoOf(f.pid);
+      rows.push(planRow(fp ? fp.card || fp.thumb : null, f.label, f.file, c ? `${slideName(c)} · ${posName(c.pos)}` : ""));
+    }
     for(const f of p.faces){
       // 케이스 덱에 놓인 얼굴은 그 자리를 말한다 — "PPT 미삽입" 은 정말로 안 들어갈 때만
       const c = f.cell ? cellOf(f.cell) : null;

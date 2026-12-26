@@ -1005,7 +1005,7 @@ def _patient_names(s, entries, ppre):
         want.append(ppre + (
             M.N.photo_extra_filename(ids.ortho_id, s.visit, idx, e["n"],
                                      pat.photo_extra_pattern) if e["extra"]
-            else M.N.photo_filename(ids.ortho_id, s.visit, idx, pat.photo_pattern)))
+            else M.N.photo_filename(ids.ortho_id, M.visit_in_name(s), idx, pat.photo_pattern)))
 
     def bump(i, taken):
         """겹치면 본편의 '같은 자리 추가 촬영본' 서식으로 다음 빈 번호를 받는다."""
@@ -1159,7 +1159,7 @@ def _build_plan(s, overwrite: set[str] | None = None) -> dict:
         want, bump = _folder_names(s, entries)
     else:
         ids = s.ids
-        ppre = "" if M._photo_dir() == "flat" else f"{M.N.visit_dir(ids.ortho_id, s.visit)}/"
+        ppre = "" if M._photo_dir() == "flat" else f"{M.N.visit_dir(ids.ortho_id, M.visit_in_name(s))}/"
         rpre = "" if rdir == "flat" else f"{M.N.visit_raw_dir(ids.ortho_id, s.visit)}/"
         # 추가 작업용은 본편처럼 차수 폴더 **안**에 — '환자 폴더에 바로' 면 폴더 없이
         extra_dir = "" if M._photo_dir() == "flat" else M.N.visit_extra_dir(ids.ortho_id, s.visit)

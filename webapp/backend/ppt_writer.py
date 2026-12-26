@@ -18,10 +18,12 @@ import shutil
 from copy import deepcopy
 from pathlib import Path
 
+from lxml import etree
 from pptx import Presentation
 from pptx.dml.color import RGBColor
 from pptx.enum.shapes import MSO_SHAPE
 from pptx.oxml.ns import qn
+from pptx.util import Pt
 
 from coords import Placement, WindowCm, cm_to_emu, cover_fit_placement
 from template import find_shape, load_presentation, shape_window_cm
@@ -173,6 +175,50 @@ def place_photo_in_slot(slide, slot_name: str, image_path: str | Path,
     return place_photo_in_window(slide, slot_name, shape_window_cm(anchor),
                                  image_path, photo_wh, placement, letterbox_color,
                                  flip_v=flip_v)
+
+
+def _round(shape, pct: float) -> None:
+    geom = shape._element.spPr.find(qn("a:prstGeom"))
+    if geom is None:
+        return
+    geom.set("prst", "roundRect" if pct else "rect")
+    av = geom.find(qn("a:avLst"))
+    if av is None:
+        av = etree.SubElement(geom, qn("a:avLst"))
+    for gd in list(av):
+        av.remove(gd)
+    if pct:
+        gd = etree.SubElement(av, qn("a:gd"))
+        gd.set("name", "adj")
+        gd.set("fmla", f"val {int(min(pct, 50) * 1000)}")
+
+
+def put_in_cell(slide, name: str, window: WindowCm, image_path: str | Path, anchor_name: str = "",
+                letterbox_color: str | None = None, r: float = 0, bw: float = 0, bc: str = "000000"):
+    """창에 맞춰 구운 사진을 **칸이 있던 겹침 순서 그대로** 넣는다.
+
+    사용자가 만든 양식은 칸 뒤에 색판을, 칸 위에 로고를 둘 수 있다. 맨 뒤로 보내면
+    (`insert_photo`) 색판에 가려진다. 칸이 없으면 맨 앞에 놓는다.
+    """
+    tree = slide.shapes._spTree
+    anchor = find_shape(slide, anchor_name) if anchor_name else None
+    at = list(tree).index(anchor._element) if anchor is not None else len(tree)
+    if anchor is not None:
+        tree.remove(anchor._element)
+    pic = slide.shapes.add_picture(str(image_path), cm_to_emu(window.x), cm_to_emu(window.y),
+                                   cm_to_emu(window.w), cm_to_emu(window.h))
+    pic.name = photo_shape_name(name)
+    _round(pic, r)
+    if bw:
+        pic.line.width, pic.line.color.rgb = Pt(bw), RGBColor.from_string(bc)
+    tree.remove(pic._element)
+    tree.insert(at, pic._element)
+    if letterbox_color is not None:
+        back = add_slot_backdrop(slide, window, name, letterbox_color)
+        _round(back, r)
+        tree.remove(back._element)
+        tree.insert(list(tree).index(pic._element), back._element)
+    return pic
 
 
 # ── INFO_BOX ─────────────────────────────────────────────────────────────────

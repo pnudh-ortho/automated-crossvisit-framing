@@ -226,12 +226,33 @@ _NOTE_DATE_BOX = "NOTE_DATE"
 _NOTE_STATUS_BOX = "NOTE_STATUS"
 
 
+_STAMP = re.compile(r"CRoCs\|([A-Z]+)\|([\d.]*)\|(\w+)@(\d+)")
+
+
+def write_stamp(slide, visit: str, date: str, tpl_id: str, rev: int) -> None:
+    """차수 장에 차수 · 날짜 · 템플릿을 새긴다(슬라이드 이름). 화면에는 안 보인다.
+
+    병원마다 날짜와 차수를 적는 법이 다르다. 적힌 글을 다시 해석하지 않고 이것을 읽으면
+    표기를 어떻게 정하든 다음 내원 때 차수를 틀리지 않는다.
+    """
+    slide._element.cSld.set("name", f"CRoCs|{visit}|{date}|{tpl_id}@{rev}")
+
+
+def read_stamp(slide) -> dict | None:
+    m = _STAMP.fullmatch(slide._element.cSld.get("name") or "")
+    return ({"visit": m.group(1), "date": m.group(2) or None, "template": m.group(3), "rev": int(m.group(4))}
+            if m else None)
+
+
 def _visit_text(slide, cfg) -> str:
     """차수·날짜가 적힌 상자의 글.
 
     INFO_BOX → 날짜 칸 순으로 **이름**으로 찾고, 둘 다 없으면(수제 PPT) 슬라이드의
     모든 텍스트 박스를 훑어 날짜+초진/재진 라벨이 든 첫 박스를 쓴다.
     """
+    st = read_stamp(slide)
+    if st:                                      # 우리 표기로 바꿔 돌려주면 뒤는 모두 그대로다
+        return f"{st['date'] or ''} ({'초진' if st['visit'] == 'A' else '재진'} {st['visit']})"
     for name in (cfg.ppt.info_box_name, _NOTE_DATE_BOX):
         sh = find_shape(slide, name)
         if sh is not None and sh.has_text_frame and sh.text_frame.text.strip():
@@ -438,7 +459,7 @@ def scan_ppt_visits(prs, cfg) -> dict:
     labeled: list[VisitSlide] = []
     cross: list[VisitSlide] = []
     for i, slide in enumerate(prs.slides):
-        if not any(getattr(sh, "shape_type", None) == 13 for sh in slide.shapes):
+        if not read_stamp(slide) and not any(getattr(sh, "shape_type", None) == 13 for sh in slide.shapes):
             continue                  # 글만 있는 장(환자정보 등)은 차수가 아니다
         text = _visit_text(slide, cfg)          # ① 라벨 먼저 — 없으면 여기서 끝
         if not text:
@@ -449,7 +470,7 @@ def scan_ppt_visits(prs, cfg) -> dict:
         vs = VisitSlide(slide_index=i, visit=v, date=date, kind=kind,
                         label_text=text)
         labeled.append(vs)
-        if _cross_like(slide):                  # ② 라벨이 있는 장만 기하 확인
+        if read_stamp(slide) or _cross_like(slide):                  # ② 라벨이 있는 장만 기하 확인
             cross.append(vs)
     picked = cross or labeled                   # ③ 십자뷰 0개 덱만 관대한 폴백
     for vs in picked:

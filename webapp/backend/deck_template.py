@@ -14,6 +14,8 @@
                         x.이름       사람이 직접 넣는 사진
                         line         머리말 뒤에 값을 채우는 줄
                         note         날짜 · 기간 · 자유 기입 상자
+                        text         {date} · {name} 같은 토큰이 든 글 (글꼴은 칸의 것)
+                        first.태그   초진 때 넣은 그 사진 (비교용)
 """
 
 from __future__ import annotations
@@ -21,7 +23,7 @@ from __future__ import annotations
 import json
 import re
 import shutil
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Literal
 
@@ -36,7 +38,10 @@ from template import load_presentation, shape_window_cm
 FORMAT = 1
 IO_TAGS = {"io.front": "IO_FRONT", "io.right": "IO_RIGHT", "io.left": "IO_LEFT",
            "io.upper": "IO_UPPER", "io.lower": "IO_LOWER"}
-_TAG = re.compile(r"io\.(front|right|left|upper|lower)|face\.[1-9]\d*|x\.\S.*|line|note")
+_PHOTO = r"io\.(?:front|right|left|upper|lower)|face\.[1-9]\d*|x\.\S.*"
+TAG = re.compile(rf"(?:first\.)?(?:{_PHOTO})")
+_ANY_TAG = re.compile(rf"(?:first\.)?(?:{_PHOTO})|line|note|text")
+TOKEN = re.compile(r"\{([a-z_]+)\}")
 # '매번 추가' 장은 환자 PPT 로 복제된다. 옮길 줄 아는 딸린 파일은 이 넷뿐이다.
 _CLONABLE = ("/image", "/hyperlink", "/slideLayout", "/notesSlide")
 
@@ -56,6 +61,11 @@ class Cell(BaseModel):
     # line
     prefix: str = ""
     text: str = ""
+    # 사진 칸의 모양 — 전체 보기 · 둥글기(%) · 테두리(pt, 색)
+    fit: Literal["fill", "whole"] = "fill"
+    r: float = 0
+    bw: float = 0
+    bc: str = "000000"
     # note — box 로 새로 만들 때의 글꼴. shape 면 도형에서 읽는다.
     size_pt: float = 12.0
     color: str = "FFFFFF"
@@ -67,6 +77,7 @@ class SlideTag(BaseModel):
     use: Literal["first", "visit", "optional"]
     file: str | None = None                      # base 가 아닌 PPT 의 장
     label: str = ""
+    art: dict | None = None                      # 사진을 뺀 나머지 칸 — 검수 화면의 바탕
     covers: bool = False                         # 사진을 가리는 띠를 화면에도 그린다
     cells: list[Cell] = []
 
@@ -76,6 +87,11 @@ class TemplateFile(BaseModel):
     id: str
     name: str
     base: str
+    rev: int = 1
+    # 앱이 만든 양식인가. 그러면 빈 사진 칸을 지우고, 차수 장에 차수를 새겨 둔다.
+    made: bool = False
+    label: dict[str, str] = {}
+    palette: dict[str, str] = {}
     slides: list[SlideTag]
 
 
@@ -86,10 +102,54 @@ class Anchor:
     pos: str
     window: WindowCm
     shape_name: str       # 넣기 전에 걷어낼 자리잡이 도형
+    tag: str = ""
+    cell: Cell | None = None
 
 
-def _is_photo(cell: Cell) -> bool:
-    return cell.tag not in ("line", "note")
+_TAG_NAMES = {"io.front": "정면", "io.right": "우측", "io.left": "좌측", "io.upper": "상악", "io.lower": "하악"}
+
+
+def tag_name(tag: str) -> str:
+    """사람이 읽는 태그 이름."""
+    if tag.startswith("first."):
+        return "초진 " + tag_name(tag[6:])
+    if tag.startswith("face."):
+        return f"얼굴 {tag[5:]}"
+    return _TAG_NAMES.get(tag) or (tag[2:] if tag.startswith("x.") else tag)
+
+
+def visit_number(letter: str) -> int:
+    """차수 글자 → 몇 번째 내원인가. A=1 … Z=26, ZA=27 (naming.next_letter 의 순서)."""
+    z = len(letter) - len(letter.lstrip("Z"))
+    rest = letter[z:]
+    if not rest:
+        return 26 * z
+    n = 0
+    for ch in rest:
+        n = n * 26 + ord(ch) - 64
+    return 26 * z + n
+
+
+def format_date(yymmdd: str, pattern: str) -> str:
+    """"24.09.26" → 양식의 날짜 표기."""
+    nums = re.findall(r"\d+", yymmdd or "")
+    if len(nums) < 3:
+        return yymmdd or ""
+    y, m, d = (int(x) for x in nums[:3])
+    y += 2000 if y < 100 else 0
+    for k, v in (("yyyy", f"{y:04d}"), ("yy", f"{y % 100:02d}"), ("mm", f"{m:02d}"), ("dd", f"{d:02d}"),
+                 ("m", str(m)), ("d", str(d))):
+        pattern = re.sub(rf"(?<![a-z]){k}(?![a-z])", v, pattern)
+    return pattern
+
+
+@dataclass(frozen=True)
+class Places:
+    """이 작업에서 실제로 만드는 장에 있는 자리들."""
+    order: list[str] = field(default_factory=list)        # 얼굴 1번부터의 칸
+    mirrors: dict[str, str] = field(default_factory=dict)  # 같은 얼굴을 다시 쓰는 칸 → 첫 칸
+    manual: list[str] = field(default_factory=list)       # 사람이 직접 넣는 칸
+    recall: list[str] = field(default_factory=list)       # 초진 사진을 불러오는 칸
 
 
 def _find(slide, name: str):
@@ -118,7 +178,9 @@ class DeckTemplate:
         for f in {spec.base, *(s.file for s in spec.slides if s.file)}:
             if Path(f).name != f or not f.lower().endswith(".pptx"):
                 raise TemplateError(f"양식의 PPT 는 같은 폴더에 있어야 합니다: {f}")
-        self.id, self.name = spec.id, spec.name
+        self.id, self.name, self.rev, self.made = spec.id, spec.name, spec.rev, spec.made
+        self.label = {"date": "yy.mm.dd", "visit": "letter", **spec.label}
+        self.palette = spec.palette
         self.slot_of = {t: slot_by_class[c] for t, c in IO_TAGS.items()}
         self._open: dict[str, Presentation] = {}
         spec = self._without_missing_base(spec)
@@ -165,7 +227,7 @@ class DeckTemplate:
                 raise TemplateError(f"{at}이 두 번 적혀 있습니다")
             where.add((s.file, s.slide))
             for c in s.cells:
-                if not _TAG.fullmatch(c.tag):
+                if not _ANY_TAG.fullmatch(c.tag):
                     raise TemplateError(f"{at}: 모르는 태그입니다 — {c.tag}")
                 if not re.fullmatch(r"[\w.-]+", c.id):      # 임시 파일 이름에도 쓰인다
                     raise TemplateError(f"{at}: 칸 이름에 쓸 수 없는 글자가 있습니다 — {c.id}")
@@ -187,17 +249,22 @@ class DeckTemplate:
                                     "'필요할 때 추가'로 쓸 수 없습니다")
         if not any(s.use == "visit" for s in self.slides):
             raise TemplateError("'매번 추가' 장이 하나는 있어야 합니다")
-        dup = [c.tag for c in self.main.cells if c.tag in IO_TAGS]
-        if not dup:
+        if not any(c.tag in IO_TAGS for c in self.main.cells):
             raise TemplateError("'매번 추가' 장에 구내 사진 칸이 하나는 있어야 합니다")
-        if len(dup) != len(set(dup)):
-            raise TemplateError("차수 장 한 장에 같은 구내 사진 칸이 두 개 있습니다")
 
     @property
     def main(self) -> SlideTag:
         """차수 장 — 구내 칸이 가장 많은 '매번 추가' 장. 정합과 차수 표시가 여기서 산다."""
         return max((s for s in self.slides if s.use == "visit"),
-                   key=lambda s: sum(c.tag in IO_TAGS for c in s.cells))
+                   key=lambda s: len({c.tag for c in s.cells} & IO_TAGS.keys()))
+
+    def _slot_cells(self) -> dict[str, Cell]:
+        """차수 장의 구내 칸 {슬롯: 칸}. 같은 사진을 두 번 놓았으면 앞의 것이 자리고 뒤는 덤이다."""
+        out: dict[str, Cell] = {}
+        for c in self.main.cells:
+            if c.tag in IO_TAGS:
+                out.setdefault(self.slot_of[c.tag], c)
+        return out
 
     def _read(self) -> None:
         base = self._source(next((s for s in self.slides if not s.file), self.slides[0]))
@@ -207,20 +274,20 @@ class DeckTemplate:
         self.main_no = self.numbers[id(main)]
         self.anchors: dict[str, Anchor] = {}     # 차수 장을 뺀 나머지의 사진 자리
         self.io_cells: list[tuple[str, str]] = []            # (슬롯, 칸)
-        self.face_order: list[str] = []          # 얼굴 1번부터의 칸
-        self.mirrors: dict[str, str] = {}        # 같은 얼굴을 다시 쓰는 칸 → 첫 칸
-        self.manual: list[str] = []
+        self.texts: dict[int, list[Cell]] = {}   # 토큰이 든 글
         self.prefixes: dict[int, dict[str, str]] = {}        # 장 → {머리말: 서식}
         self.labels = {self.numbers[id(s)]: s.label for s in self.slides if s.label}
         slots: dict[str, WindowCm] = {}
         notes: dict[str, dict] = {}
         windows: dict[str, WindowCm] = {}
-        faces: dict[int, str] = {}
         for s in self.slides:
             src, no = self._source(s), self.numbers[id(s)]
             for c in s.cells:
                 if c.tag == "line":
                     self.prefixes.setdefault(no, {})[c.prefix] = c.text
+                    continue
+                if c.tag == "text":
+                    self.texts.setdefault(no, []).append(c)
                     continue
                 shape = _find(src, c.shape) if c.shape else None
                 win = (shape_window_cm(shape) if shape is not None
@@ -235,21 +302,14 @@ class DeckTemplate:
                                        "color": font["color"] or "FFFFFF",
                                        "bold": font["bold"], "font": font}
                     continue
-                if s is main and c.tag in IO_TAGS:
+                if s is main and c.tag in IO_TAGS and self._slot_cells()[self.slot_of[c.tag]] is c:
                     slots[self.slot_of[c.tag]] = win
                     continue
-                self.anchors[c.id] = Anchor(no, c.pos, win, c.shape or "")
+                self.anchors[c.id] = Anchor(no, c.pos, win, c.shape or "", c.tag, c)
                 if c.tag in IO_TAGS:
                     self.io_cells.append((self.slot_of[c.tag], c.id))
-                elif c.tag.startswith("face."):
-                    n = int(c.tag[5:])
-                    if n in faces:
-                        self.mirrors[c.id] = faces[n]
-                    else:
-                        faces[n] = c.id
-                else:
-                    self.manual.append(c.id)
-        self.face_order = [faces[n] for n in sorted(faces)]
+        self._places = {m: self._places_in(self.slides_for(m)) for m in ("first", "revisit")}
+        self.face_order, self.mirrors = self._places["first"].order, self._places["first"].mirrors
         # 양식에 없는 구내 칸도 창은 있어야 한다 — 슬라이드에는 안 실려도 잘라서
         # 파일로는 저장한다. 크기는 있는 칸을 따른다.
         ref = next(iter(slots.values()))
@@ -262,6 +322,58 @@ class DeckTemplate:
         """(장 번호, 태그, 원본 슬라이드) — 화면이 양식의 띠 · 선 · 글을 읽어 가는 길."""
         return [(self.numbers[id(s)], s, self._source(s)) for s in self.slides if s.use == use]
 
+    def _places_in(self, nos: list[int]) -> Places:
+        faces: dict[int, str] = {}
+        out = Places()
+        seen: dict[str, str] = {}
+        for cid, a in self.anchors.items():
+            if a.slide not in nos:
+                continue
+            if a.tag.startswith("first."):
+                out.recall.append(cid)
+            elif a.tag.startswith("face."):
+                n = int(a.tag[5:])
+                if n in faces:
+                    out.mirrors[cid] = faces[n]
+                else:
+                    faces[n] = cid
+            elif a.tag.startswith("x."):
+                if a.tag in seen:
+                    out.mirrors[cid] = seen[a.tag]
+                else:
+                    seen[a.tag] = cid
+                    out.manual.append(cid)
+        out.order.extend(faces[n] for n in sorted(faces))
+        return out
+
+    def places(self, mode: str) -> Places:
+        return self._places["first" if mode == "first" else "revisit"]
+
+    @property
+    def styles(self) -> dict[str, Cell]:
+        """차수 장의 구내 칸 모양 {슬롯: 칸}."""
+        return self._slot_cells()
+
+    def background(self, no: int) -> str:
+        """그 장의 배경색 — '전체 보기' 칸에서 사진 옆에 남는 자리를 이 색으로 채운다."""
+        art = next((s.art for s in self.slides if self.numbers[id(s)] == no and s.art), None)
+        return art["bg"] if art else "000000"
+
+    def cells_on(self, nos) -> dict[str, Anchor]:
+        return {k: a for k, a in self.anchors.items() if a.slide in nos}
+
+    def slides_for(self, mode: str) -> list[int]:
+        """이 작업(초진 · 재진)에서 만들 장 번호."""
+        return [n for s in self.slides for n in [self.numbers[id(s)]]
+                if s.use != "first" or mode == "first"]
+
+    def optional_nos(self) -> set[int]:
+        return {self.numbers[id(s)] for s in self.slides if s.use == "optional"}
+
+    def show_visit(self, letter: str) -> str:
+        how = self.label["visit"]
+        return "" if how == "none" else str(visit_number(letter)) if how == "num" else letter
+
     def apply_note_sizes(self, sizes: dict) -> None:
         for k, v in (sizes or {}).items():
             if k in self.note_boxes and v:
@@ -273,10 +385,11 @@ class DeckTemplate:
         """차수 장의 도형에 규약 이름을 단다. 다음 내원 때 이 이름으로 정확히 찾는다."""
         if s is not self.main:
             return
+        for slot, c in self._slot_cells().items():
+            if c.shape:
+                _find(slide, c.shape).name = slot
         for c in s.cells:
-            if c.shape and _is_photo(c) and c.tag in IO_TAGS:
-                _find(slide, c.shape).name = self.slot_of[c.tag]
-            elif c.shape and c.tag == "note":
+            if c.shape and c.tag == "note":
                 _find(slide, c.shape).name = c.id
 
     def build_first(self, dest: str | Path, optional: set[int] = frozenset()):

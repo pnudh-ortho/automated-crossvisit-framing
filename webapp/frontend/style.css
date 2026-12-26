@@ -1262,6 +1262,17 @@ body.tab-extra .keyhint .kh-tab, body.tab-extra .keyhint .kh-slots{display:none;
   position:relative; background:var(--well); padding:0;
   border:1px solid var(--edge-soft); overflow:hidden; cursor:pointer;
 }
+/* 사용자가 만든 템플릿 — 십자 격자 대신 칸을 실제 자리에 놓는다(app.js drawBoard) */
+.board-wrap:has(.free){container-type:size;}
+.board.free{display:block; padding:0; border-radius:6px; overflow:hidden; border:0;}
+.board.free, .fboard .fsheet.free{height:auto; width:min(100cqw, 100cqh * var(--ar)); margin:auto; border-radius:6px;}
+.board-wrap:has(.free) .fboard{background:none; padding:0; display:flex; width:100%;}
+.art.top{z-index:3;}
+.board.free .cell{position:absolute; border-radius:0; border-color:transparent;}
+.board.free .cell.void{border-color:var(--bad); background:rgba(120,120,120,.18);}
+.art{position:absolute; inset:0; pointer-events:none;} .art svg{display:block; width:100%; height:100%;}
+.iocell.xcell{cursor:pointer; border:0; padding:0; color:var(--ink2); font:12px var(--f-ui);}
+.iocell.recall{color:var(--ink2); font-size:12px; pointer-events:none;}
 .cell img{width:100%; height:100%; object-fit:cover; display:block;}
 /* 셀 썸네일은 <canvas>(840×630 고정)다. 이 규칙이 없으면 캔버스가 제 픽셀크기
    그대로 깔려 .cell의 overflow:hidden에 잘려 좌상단만 보인다. contain이라

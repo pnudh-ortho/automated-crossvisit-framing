@@ -1,0 +1,28 @@
+<!doctype html>
+<html lang="ko" data-theme="light">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>PPT Template Hub · CRoCs</title>
+<link rel="icon" type="image/png" href="/static/favicon.png">
+<script>try{document.documentElement.dataset.theme=localStorage.getItem("crocs-theme")||"light";}catch(e){}</script>
+<link rel="stylesheet" href="/static/hub.css">
+</head>
+<body>
+<header class="head">
+  <a class="logo" href="/"><svg width="22" height="22" viewBox="0 0 22 22" aria-hidden="true"><rect x="7.5" width="7" height="7" rx="1.6"/><rect y="7.5" width="7" height="7" rx="1.6"/><rect class="c" x="7.5" y="7.5" width="7" height="7" rx="1.6"/><rect x="15" y="7.5" width="7" height="7" rx="1.6"/><rect x="7.5" y="15" width="7" height="7" rx="1.6"/></svg>CRoCs</a>
+  <button class="crumb" id="back" hidden>← 템플릿 고르기</button>
+  <span class="sp"></span>
+  <span id="acts"></span>
+</header>
+<main id="view"></main>
+<div id="toast" role="status" aria-live="polite"></div>
+<dialog id="dlg"></dialog>
+<input type="file" id="f-ppt" accept=".pptx" hidden>
+<input type="file" id="f-png" accept="image/png,image/jpeg" hidden>
+<input type="file" id="f-doc" accept=".json,application/json" hidden>
+<script src="/static/slide.js"></script>
+<script src="/static/hub.js"></script>
+<script src="/static/hub-edit.js"></script>
+</body>
+</html>

@@ -184,7 +184,6 @@ def test_버린_장은_구역_목록에서도_빠진다(tmp_path):
     (lambda s: s["slides"].pop(1), "'매번 추가' 장이"),
     (lambda s: s["slides"][1]["cells"][0].update(tag="io.middle"), "모르는 태그"),
     (lambda s: s["slides"][1]["cells"][0].update(shape="없는 도형"), "없는 도형"),
-    (lambda s: s["slides"][1]["cells"][0].update(tag="io.left"), "같은 구내 사진 칸"),
     (lambda s: s["slides"][1]["cells"][0].update(id="chart"), "겹칩니다"),
     (lambda s: s["slides"][1]["cells"][0].update(id="../x"), "쓸 수 없는 글자"),
     (lambda s: s["slides"][0].update(slide=9), "9번 장이 없습니다"),
