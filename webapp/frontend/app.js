@@ -783,7 +783,7 @@ function bindEditor(){
     const f = cv.width / cv.clientWidth;
     ED.dx += (e.offsetX - ED.lx) * f; ED.dy += (e.offsetY - ED.ly) * f;
     ED.lx = e.offsetX; ED.ly = e.offsetY;
-    syncKnobs(); renderEditor(); renderSlot(ED.slot);
+    syncKnobs(); renderEditor();
   });
   cv.addEventListener("pointerup", () => { if(ED.drag){ ED.drag = false; afterEdit(); } });
   cv.addEventListener("wheel", e => {

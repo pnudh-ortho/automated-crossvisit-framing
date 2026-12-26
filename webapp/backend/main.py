@@ -8,8 +8,10 @@ FastAPI 로컬 서버 (Stage 5)
 
 from __future__ import annotations
 
+import asyncio
 import base64
 import contextlib
+import contextvars
 import copy
 import io
 from collections import Counter
@@ -24,6 +26,7 @@ import threading
 import time
 import traceback
 import uuid
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime
 from pathlib import Path
 
@@ -67,11 +70,6 @@ framer = Fr.load_framer(cfg)
 TEMPLATE_PRS = T.load_presentation(cfg.resolve(cfg.paths.template_pptx))
 SLOT_WINDOWS: dict[str, WindowCm] = T.slot_windows(TEMPLATE_PRS.slides[0], cfg.ppt.slot_names)
 Rd.set_slot_windows(SLOT_WINDOWS)
-
-# 정합 모델을 기동 때 미리 올린다 — 첫 분류 요청만 수 초 느려지는 걸 막는다.
-# 실패해도 서버는 뜬다: 정합을 건너뛰고 프레이밍 모델이 받는다.
-Reg.warmup()
-
 
 def _imread(path) -> np.ndarray | None:
     """한글·공백·특수문자 경로에 안전한 imread.
@@ -481,13 +479,7 @@ def _place_intraoral(prs, s: "Session") -> list[int]:
                 sh._element.getparent().remove(sh._element)
 
         win = anchor.window
-        src = s.slot_windows[slot]
-        st = photo.editor
-        if abs(src.w / src.h - win.w / win.h) < 1e-3:
-            k = win.w / src.w
-            st = EditorState(st.dx_px * k, st.dy_px * k, st.scale, st.angle_deg)
-        else:
-            st = EditorState(0.0, 0.0, 1.0, st.angle_deg)
+        st = _intraoral_state(photo.editor, s.slot_windows[slot], win)
 
         baked, bwh = _bake_window(photo, win, st, photo.flip_v,
                                   s.tmp / f"bake_io_{slot}.jpg")
@@ -520,6 +512,10 @@ def _exact_placement(win: WindowCm) -> Placement:
                      rot=0)
 
 
+# 구운 파일 → (구울 때 쓴 값들, 크기). 미리보기에서 구운 것을 저장이 그대로 쓴다
+_BAKED: dict[Path, tuple] = {}
+
+
 def _bake_window(photo, win: WindowCm, st: EditorState, flip_v: bool, dst: Path):
     """창에 보이는 그림만 잘라 dst 에 굽는다. (경로, 크기) 또는 (None, None).
 
@@ -533,6 +529,14 @@ def _bake_window(photo, win: WindowCm, st: EditorState, flip_v: bool, dst: Path)
         # (원본 파일에는 손대지 않으므로). geometry.export_px_per_cm 을 0 으로 두면
         # 밝기 조절이 결과물에 안 남는다는 뜻이다.
         return None, None
+    # 결과를 정하는 값 **전부**. 하나라도 빠지면 고치기 전 그림이 저장된다 (win·st 는 불변 객체).
+    # 아래에서 st 를 파일 정보로 다시 쓰므로 여기서 만든다.
+    key = (str(photo.path), win, st, flip_v, getattr(photo, "brightness", 0.0),
+           ppcm, _letterbox_color())
+    hit = _BAKED.get(dst)
+    if hit and hit[0] == key and dst.exists():
+        return dst, hit[1]
+    _BAKED.pop(dst, None)
     arr = _imread(photo.path)
     if arr is None:
         return None, None                    # 못 읽으면 종전 방식으로 물러난다
@@ -558,7 +562,24 @@ def _bake_window(photo, win: WindowCm, st: EditorState, flip_v: bool, dst: Path)
         os.utime(dst, (st.st_atime, st.st_mtime))
     except OSError:
         pass
+    if len(_BAKED) > 512:
+        _BAKED.clear()
+    _BAKED[dst] = (key, (out.shape[1], out.shape[0]))
     return dst, (out.shape[1], out.shape[0])
+
+
+def _prebake(jobs) -> None:
+    """구울 사진을 여럿 함께 굽는다. 뒤의 차례대로 도는 코드는 `_BAKED` 에서 받는다."""
+    with ThreadPoolExecutor(min(4, max(1, (os.cpu_count() or 2) // 2))) as ex:
+        list(ex.map(lambda a: _bake_window(*a), jobs))
+
+
+def _intraoral_state(st, src: WindowCm, win: WindowCm) -> EditorState:
+    """십자뷰 자리의 구도를 구내 전용 장의 창 크기로 옮긴다. 비율이 다르면 회전만."""
+    if abs(src.w / src.h - win.w / win.h) < 1e-3:
+        k = win.w / src.w
+        return EditorState(st.dx_px * k, st.dy_px * k, st.scale, st.angle_deg)
+    return EditorState(0.0, 0.0, 1.0, st.angle_deg)
 
 
 def _face_editor(s: "Session", cell: str, book: dict | None = None) -> EditorState:
@@ -1035,6 +1056,9 @@ async def _lifespan(_app: FastAPI):
     # 바꿔치기했다 되돌리는 사이에 돌면 진짜 설정을 건드린다. 느리기도 하다.
     if "pytest" not in sys.modules:
         threading.Thread(target=_repair_shortcut_icon, daemon=True).start()
+        # 정합 모델(291MB)은 뒤에서 올린다 — 화면이 먼저 뜬다. 첫 정합이 그보다 빠르면
+        # `_load` 의 잠금에서 기다린다. 실패해도 정합만 건너뛰고 프레이밍 모델이 받는다.
+        threading.Thread(target=Reg.warmup, daemon=True).start()
     _prune_ppt_choice()
     stop = threading.Event()
     threading.Thread(target=_sweeper_loop, args=(stop,), daemon=True).start()
@@ -1234,8 +1258,15 @@ LEGACY_SETTINGS = Path.home() / "ortho-webapp" / "settings.json"
 _SETTINGS_LOCK = threading.RLock()
 
 
+# 요청 하나가 도는 동안의 설정 사본 — 환자 목록이 폴더마다 파일을 다시 읽지 않게
+_SETTINGS_SNAP: contextvars.ContextVar = contextvars.ContextVar("settings_snap", default=None)
+
+
 def _read_settings(path: Path | None = None) -> dict:
     """settings.json 전체. 파일이 없거나 깨졌으면 {}."""
+    snap = _SETTINGS_SNAP.get()
+    if path is None and snap is not None:
+        return snap
     with _SETTINGS_LOCK:                 # 쓰는 도중의 반쪽 파일을 읽지 않는다
         try:
             d = json.loads((path or SETTINGS_FILE).read_text(encoding="utf-8"))
@@ -1504,6 +1535,7 @@ class Photo:
         self.badge = "ok"          # ok | low | manual | missing
         self.taken_at = None       # EXIF 촬영시각, 서브초 있으면 microsecond까지
         self.exif_seq = None       # EXIF ImageNumber (대개 없다)
+        self.small = None          # 분류용 224 축소본 — 올릴 때 한 번 푼 김에 만든다
         # 이 배치가 어디서 왔는가: model=프레이밍 예측, registration=차수 간 정합,
         # cover=예측을 기각하고 cover-fit, None=모델 없음(종전 동작)
         self.framing = None
@@ -2275,11 +2307,11 @@ def patients():
     root = ROOT
     root.mkdir(parents=True, exist_ok=True)
     found, skipped = [], []
-    for d in sorted(root.iterdir()):
-        if not d.is_dir() or d.name.startswith("_"):
-            continue
-        rec = _scan_patient(d, deep=False)
-        found.append(rec) if rec else skipped.append(d.name)
+    with os.scandir(root) as it:
+        dirs = sorted(Path(e.path) for e in it if e.is_dir() and not e.name.startswith("_"))
+    with ThreadPoolExecutor(8, initializer=_SETTINGS_SNAP.set, initargs=(_read_settings(),)) as ex:
+        for d, rec in zip(dirs, ex.map(lambda d: _scan_patient(d, deep=False), dirs)):
+            found.append(rec) if rec else skipped.append(d.name)
     return {"patients": found, "skipped": skipped,
             "root": str(root.resolve()),
             "rules": {"hospital_digits": cfg.identifiers.hospital_id.digits,
@@ -2936,6 +2968,50 @@ def _shot_order_key(p: "Photo", idx: int) -> tuple:
             idx)
 
 
+_STAGE_EXEC = ThreadPoolExecutor(3, thread_name_prefix="stage")
+
+
+def _stage_one(s: "Session", uf: UploadFile, pool: str) -> "Photo | None":
+    """사진 한 장을 임시 폴더에 담는다. 열지 못하면 None."""
+    from PIL import Image as _Im, ImageOps as _Ops
+    data, name, small = uf.file.read(), uf.filename, None
+    try:
+        with _Im.open(io.BytesIO(data)) as im:
+            im.load()
+            orient, taken, seq = _exif_facts(im)
+            pid = uuid.uuid4().hex[:10]
+            dst = s.tmp / f"{pid}.jpg"
+            ext = Path(name or "").suffix.lower()
+            # 확장자가 아니라 **실제 포맷**을 본다. .jpg 로 저장된 MPO 를
+            # 그대로 넘기면 여기서는 통과하고 확정에서 터진다.
+            if (ext in LOSSLESS_EXT and im.format == "JPEG"
+                    and orient in (0, 1)):
+                dst.write_bytes(data)          # 원본 그대로 — EXIF·화질 보존
+                pw, ph = im.size
+                small = im.convert("RGB").resize((224, 224), _Im.BILINEAR)
+            else:
+                fixed = _Ops.exif_transpose(im)
+                # exif_transpose 가 Orientation 태그를 지우므로 EXIF(촬영시각 등)를
+                # 실어도 이중 회전이 없다. 재인코딩 때 EXIF 가 통째로 사라지던
+                # 것을 보존한다.
+                fixed.convert("RGB").save(dst, "JPEG", quality=95, subsampling=0,
+                                          exif=fixed.getexif().tobytes())
+                pw, ph = fixed.size
+    except Exception:
+        return None                                 # 이미지가 아니거나 깨진 파일
+    photo = Photo(pid, dst, pw, ph)
+    photo.pool, photo.small = pool, small
+    photo.orig_name = name or dst.name
+    photo.taken_at = taken
+    photo.exif_seq = seq
+    # 촬영시각을 파일 시각으로 새겨 둔다. 확정 때 copy2로 그대로 따라가서
+    # 환자 폴더의 사진이 "찍은 날"을 갖게 된다.
+    if taken:
+        ts = taken.timestamp()
+        os.utime(dst, (ts, ts))
+    return photo
+
+
 async def _stage_photos(s: "Session", files: list[UploadFile],
                         pool: str = "cur") -> tuple[list[Photo], list[str]]:
     """세션 임시폴더에 저장만 한다. 분류는 하지 않는다.
@@ -2944,46 +3020,12 @@ async def _stage_photos(s: "Session", files: list[UploadFile],
     본편은 언제나 'cur' 이다. 반환: (담은 사진, 열지 못해 뺀 파일 이름) — 뺀 것을 말하지
     않으면 사진이 빠진 줄 모르고 확정한다.
     """
-    from PIL import Image as _Im, ImageOps as _Ops
-    staged, skipped = [], []
-    for uf in files:
-        data = await uf.read()
-        try:
-            with _Im.open(io.BytesIO(data)) as im:
-                im.load()
-                orient, taken, seq = _exif_facts(im)
-                pid = uuid.uuid4().hex[:10]
-                dst = s.tmp / f"{pid}.jpg"
-                ext = Path(uf.filename or "").suffix.lower()
-                # 확장자가 아니라 **실제 포맷**을 본다. .jpg 로 저장된 MPO 를
-                # 그대로 넘기면 여기서는 통과하고 확정에서 터진다.
-                if (ext in LOSSLESS_EXT and im.format == "JPEG"
-                        and orient in (0, 1)):
-                    dst.write_bytes(data)          # 원본 그대로 — EXIF·화질 보존
-                    pw, ph = im.size
-                else:
-                    fixed = _Ops.exif_transpose(im)
-                    # exif_transpose 가 Orientation 태그를 지우므로 EXIF(촬영시각 등)를
-                    # 실어도 이중 회전이 없다. 재인코딩 때 EXIF 가 통째로 사라지던
-                    # 것을 보존한다.
-                    fixed.convert("RGB").save(dst, "JPEG", quality=95, subsampling=0,
-                                              exif=fixed.getexif().tobytes())
-                    pw, ph = fixed.size
-        except Exception:
-            skipped.append(uf.filename or "이름 없는 파일")   # 이미지가 아니거나 깨진 파일
-            continue
-        photo = Photo(pid, dst, pw, ph)
-        photo.pool = pool
-        photo.orig_name = uf.filename or dst.name
-        photo.taken_at = taken
-        photo.exif_seq = seq
-        # 촬영시각을 파일 시각으로 새겨 둔다. 확정 때 copy2로 그대로 따라가서
-        # 환자 폴더의 사진이 "찍은 날"을 갖게 된다.
-        if taken:
-            ts = taken.timestamp()
-            os.utime(dst, (ts, ts))
-        s.photos.append(photo)
-        staged.append(photo)
+    loop = asyncio.get_running_loop()
+    got = await asyncio.gather(*(loop.run_in_executor(_STAGE_EXEC, _stage_one, s, uf, pool)
+                                 for uf in files))
+    staged = [p for p in got if p is not None]
+    skipped = [uf.filename or "이름 없는 파일" for uf, p in zip(files, got) if p is None]
+    s.photos.extend(staged)
     # 초진(A)의 초진일은 세션을 만든 날이 아니라 **사진을 찍은 날**이다. 세션 생성
     # 시점에는 사진이 없어 작업일을 임시로 넣는데, EXIF 가 도착하는 여기서 바로잡는다.
     # (재진은 이전 PPT 에서 읽은 초진일이 진실이므로 건드리지 않는다.)
@@ -3061,6 +3103,17 @@ def drop_photo(sid: str, pid: str):
     return {"photos": [_photo_json(s, p) for p in s.photos]}
 
 
+def _prewarm_refs(s: "Session", refs: list[np.ndarray]) -> None:
+    """재진: 사람이 분류를 살피는 동안 기준 사진의 치아를 미리 찾아 둔다."""
+    for img in refs:
+        if SESSIONS.get(s.id) is not s:
+            return
+        try:
+            Reg.centers(img, use_gate=True)
+        except Exception:                                         # noqa: BLE001
+            return
+
+
 @app.post("/api/classify/{sid}")
 def classify_session(sid: str):
     """투입된 사진을 분류하고 슬롯을 자동 배정한다.
@@ -3069,6 +3122,10 @@ def classify_session(sid: str):
     """
     s = get_session(sid)
     _classify(s, s.photos)
+    if s.mode == "revisit" and "pytest" not in sys.modules:
+        first = [next(iter(r.values())) for r in
+                 (_choose_refs(s.references.get(k, {}), s.visit) for k in s.slots) if r]
+        threading.Thread(target=_prewarm_refs, args=(s, first), daemon=True).start()
     return {"photos": [_photo_json(s, p) for p in s.photos], "review": _review_json(s)}
 
 
@@ -3091,8 +3148,11 @@ def _classify(s: "Session", targets: list[Photo]) -> None:
     thr = cfg.thresholds
     from PIL import Image as _Im
     for photo in targets:
-        with _Im.open(photo.path) as _im:
-            pred = classifier.predict(_im.copy(), filename=photo.orig_name)
+        if photo.small is not None:
+            pred = classifier.predict(photo.small, filename=photo.orig_name)
+        else:
+            with _Im.open(photo.path) as _im:
+                pred = classifier.predict(_im.copy(), filename=photo.orig_name)
         photo.label, photo.confidence, photo.probs = pred.label, pred.confidence, pred.probs
 
     # 같은 클래스가 여러 장이면 경쟁시켜 버리지 않고 한 상자에 쌓는다.
@@ -4430,6 +4490,18 @@ def _compose_deck(s, pl_plan: dict, tx, date_str: str, ppt_name: str) -> None:
     # 결과가 같다.
     slot_entries = sorted(pl_plan["slots"],
                           key=lambda e: e["slot"] != Z_TOP_SLOT)
+    reps = [(e["slot"], _photo(s, s.bins[e["slot"]][0])) for e in slot_entries if not e["empty"]]
+    jobs = [(p, s.slot_windows[k], p.editor, p.flip_v, s.tmp / f"bake_{k}.jpg") for k, p in reps]
+    if s.mode == "first" and CASE_ANCHORS:
+        jobs += [(_photo(s, pid), CASE_ANCHORS[c].window, _face_editor(s, c), False,
+                  s.tmp / f"bake_face_{c}.jpg")
+                 for c, pid in _face_slots_json(s).items() if c in CASE_ANCHORS]
+        for k, p in reps:
+            a = CASE_ANCHORS.get(_cell_key(cfg.case_deck.intraoral_slides.get(k, 0), "FULL"))
+            if a is not None:
+                jobs.append((p, a.window, _intraoral_state(p.editor, s.slot_windows[k], a.window),
+                             p.flip_v, s.tmp / f"bake_io_{k}.jpg"))
+    _prebake(jobs)
     for entry in slot_entries:
         if entry["empty"]:
             continue

@@ -186,8 +186,11 @@ def _classify(s, targets: list) -> None:
     # prewarm 이 도는 동안 화면의 요청이 통째로 기다린다.
     preds = {}
     for photo in targets:
-        with _Im.open(photo.path) as im:
-            preds[photo.id] = _predict(im, photo.orig_name)
+        if photo.small is not None:
+            preds[photo.id] = _predict(photo.small, photo.orig_name)
+        else:
+            with _Im.open(photo.path) as im:
+                preds[photo.id] = _predict(im, photo.orig_name)
 
     slot_by_class = M.cfg.slot_by_class
     flips = M._flip_defaults()          # 사진마다 파일을 다시 읽지 않게 한 번만
@@ -323,9 +326,6 @@ def _prewarm(s, photo) -> None:
         _classify(s, [photo])
         slot = photo.slot
         if not slot or slot == "FACE":
-            return
-        arr = M._imread(photo.path)
-        if arr is None:
             return
         # `_ref_bake` 와 **똑같이** 굽는다 — 픽셀이 한 톨이라도 다르면 이미지
         # 해시가 달라져 캐시가 안 맞고, 데운 보람이 없어진다.

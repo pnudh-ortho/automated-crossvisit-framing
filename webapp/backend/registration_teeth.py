@@ -38,6 +38,7 @@ from __future__ import annotations
 import math
 import os
 import sys
+import threading
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -113,6 +114,7 @@ DEFAULT_THRESH = dict(teeth_min_inliers=4, teeth_min_inlier_ratio=0.45,
 # `trim` 과 적합 배율의 불일치가 후보다 (대응이 필요 없어 자기 채점이 아니다).
 
 _STATE: dict = {}
+_LOAD_LOCK = threading.Lock()
 _CENTER_CACHE: dict = {}
 _CACHE_MAX = 64
 
@@ -131,15 +133,16 @@ def _weights() -> Path | None:
 
 def _load():
     """모델을 한 번만 올린다. 서버 프로세스 수명 동안 캐시."""
-    if _STATE:
+    with _LOAD_LOCK:
+        if _STATE:
+            return _STATE
+        from orthoreg import Segmenter                            # noqa: PLC0415
+        from orthoreg import register as RG                       # noqa: PLC0415
+        w = _weights()
+        if w is None or not Path(w).exists():
+            raise FileNotFoundError("분할 가중치가 없습니다 (models/ 에 넣어주세요)")
+        _STATE.update(seg=Segmenter(w), RG=RG)
         return _STATE
-    from orthoreg import Segmenter                                # noqa: PLC0415
-    from orthoreg import register as RG                           # noqa: PLC0415
-    w = _weights()
-    if w is None or not Path(w).exists():
-        raise FileNotFoundError("분할 가중치가 없습니다 (models/ 에 넣어주세요)")
-    _STATE.update(seg=Segmenter(w), RG=RG)
-    return _STATE
 
 
 def available() -> bool:
