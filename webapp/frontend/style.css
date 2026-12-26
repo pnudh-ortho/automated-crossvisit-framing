@@ -564,27 +564,29 @@ svg.i{width:15px; height:15px; stroke:currentColor; fill:none; stroke-width:1.8;
 .recb{display:grid; grid-template-columns:1fr 1fr; gap:16px; align-items:center;}
 .recb.none{grid-template-columns:1fr auto;}
 .tl-none{margin:0; font-size:13px; color:var(--ink3);}
-.track{display:flex; flex-direction:column; padding:0 32px;}
-.track .trow{display:flex; height:54px;}
+/* --row 한 값이 줄 높이와 줄을 잇는 반원의 크기를 함께 정한다 — 따로 적으면 이음새가 어긋난다 */
+.track{display:flex; flex-direction:column; padding:0 32px; --row:54px; --line:var(--dash);}
+.track.compact{--row:50px;}
+.track .trow{display:flex; height:var(--row);}
 .track .trow.rev{flex-direction:row-reverse;}
 .track .dt{position:relative; width:58px; flex:none; display:flex; flex-direction:column;
   align-items:center; gap:2px;}
-.track.compact .dt{width:44px;}
-.track.compact .trow{height:50px;}
-.track .dt::before{content:""; position:absolute; left:0; right:0; top:19px; height:2px; background:var(--edge);}
+.track.compact .dt{width:47px;}
+.track .dt::before{content:""; position:absolute; left:0; right:0; top:20px; height:2px; background:var(--line);}
 .track .dt.lend::before{left:50%;}
 .track .dt.rend::before{right:50%;}
-.track .dt.rend.turn::before, .track .dt.rend.tstart::before{right:0;}
-.track .dt.lend.turn::before, .track .dt.lend.tstart::before{left:0;}
-.track .dt.turn::after{content:""; position:absolute; box-sizing:border-box; left:100%; top:19px;
-  width:28px; height:56px; border:2px solid var(--edge); border-left:0; border-radius:0 28px 28px 0;}
-.track .trow.rev .dt.turn::after{left:auto; right:100%; border-left:2px solid var(--edge); border-right:0;
+/* 줄을 넘어가는 쪽만 칸 끝까지 잇는다. 왼→오 줄은 왼쪽에서 들어와 오른쪽으로 나가고, 오→왼 줄은 그
+   반대다 — 줄에 점이 하나뿐이면 양쪽 끝 표시가 함께 붙으므로 줄 방향으로 가린다 */
+.track .trow:not(.rev) .dt.turn::before, .track .trow.rev .dt.tstart::before{right:0;}
+.track .trow.rev .dt.turn::before, .track .trow:not(.rev) .dt.tstart::before{left:0;}
+.track .dt.turn::after{content:""; position:absolute; box-sizing:border-box; left:100%; top:20px;
+  width:28px; height:calc(var(--row) + 2px); border:2px solid var(--line); border-left:0;
+  border-radius:0 28px 28px 0;}
+.track .trow.rev .dt.turn::after{left:auto; right:100%; border-left:2px solid var(--line); border-right:0;
   border-radius:28px 0 0 28px;}
-.track.compact .dt.turn::after{width:26px; height:52px; border-radius:0 26px 26px 0;}
-.track.compact .trow.rev .dt.turn::after{border-radius:26px 0 0 26px;}
 .track .dt b{font-size:12px; color:var(--ink2); line-height:1;}
 .track .dt i{position:relative; width:10px; height:10px; border-radius:50%; background:var(--panel);
-  border:2px solid var(--dash); margin:2px 0;}
+  border:2px solid var(--ink3); margin:2px 0;}
 .track .dt small{font:10px var(--f-mono); letter-spacing:-.02em; color:var(--ink3);}
 .track.compact .dt small{font-size:9px;}
 .track .dt.nx b{color:var(--accent); font-weight:700;}
@@ -1567,7 +1569,7 @@ body.tab-extra .keyhint .kh-tab, body.tab-extra .keyhint .kh-slots{display:none;
   .hero{ gap:8px; }
   .rec{ padding:8px 14px 8px; }
   .pvs{ grid-template-columns:repeat(2, minmax(0, 190px)); }
-  .track .trow{ height:50px; }
+  .track{ --row:50px; }
   .plan{ padding:9px 16px; gap:2px; line-height:1.5; }
   .detail > .sec{ padding:10px 16px; }
   .detail > .sec-folder{ min-height:150px; }

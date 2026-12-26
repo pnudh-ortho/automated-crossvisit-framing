@@ -2073,7 +2073,7 @@ function drawTrack(p, V){
   // 반원(28px)은 마지막 점 밖으로 나가지만 그 padding 안에 든다.
   const w = Math.max(160, (box.clientWidth || box.parentElement.clientWidth || 600) - 64);
   let colw = 58, per = Math.max(3, Math.floor(w / colw)), rows = Math.ceil(items.length / per);
-  if(rows > 3){ colw = 44; per = Math.max(3, Math.floor(w / colw)); rows = Math.ceil(items.length / per); box.classList.add("compact"); }
+  if(rows > 3){ colw = 47; per = Math.max(3, Math.floor(w / colw)); rows = Math.ceil(items.length / per); box.classList.add("compact"); }
   else box.classList.remove("compact");
   per = Math.ceil(items.length / rows);        // 줄마다 고르게 — 마지막 줄에 하나만 남지 않게
   box.innerHTML = "";
