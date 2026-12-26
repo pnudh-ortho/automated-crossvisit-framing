@@ -19,6 +19,8 @@ import re
 import shutil
 import tempfile
 import threading
+import time
+import urllib.request
 import uuid
 from pathlib import Path
 
@@ -122,7 +124,7 @@ def listing() -> list[dict]:
     gone = set(_settings().get("deleted") or [])
     dflt = default_id()
     out = [{"id": BUILTIN, "name": M.TPL.name, "rev": 1, "ratio": "4:3", "builtin": True,
-            "pages": len(M.TPL.slides), "default": dflt == BUILTIN}]
+            "pages": len(M.TPL.slides), "default": dflt == BUILTIN, "style": style_of(M.TPL)}]
     try:
         ids = [p.name for p in home().iterdir() if p.is_dir() and re.fullmatch(r"t[0-9a-f]{8}", p.name)]
     except OSError:
@@ -137,7 +139,7 @@ def listing() -> list[dict]:
         except HTTPException:
             continue
         rows.append({"id": tid, "name": d["name"], "rev": rv[-1], "ratio": d.get("ratio", "16:9"), "builtin": False,
-                     "pages": len(d["slides"]), "default": tid == dflt, "theme": d.get("theme"),
+                     "pages": len(d["slides"]), "default": tid == dflt, "theme": d.get("theme"), "style": {"visit": d.get("label", {}).get("visit", "num"), "made": True},
                      "at": (_dir(tid) / f"v{rv[-1]}" / "doc.json").stat().st_mtime})
     return out + sorted(rows, key=lambda r: -r["at"])
 
@@ -236,7 +238,7 @@ def hub_layouts(ratio: str = "16:9"):
 
 @router.get("/api/templates")
 def templates_list():
-    return {"templates": listing(), "default": default_id(), "logos": sorted(logos()),
+    return {"templates": listing(), "default": default_id(), "online": bool(hub_url()), "logos": sorted(logos()),
             "logo_at": {k: int(p.stat().st_mtime) for k, p in logos().items()}}
 
 
@@ -435,6 +437,87 @@ def preview(doc: dict = Body(...)):
         shutil.rmtree(tmp, ignore_errors=True)
     return Response(bio.getvalue(), headers={"Content-Disposition": "attachment; filename=template.pptx"},
                     media_type="application/vnd.openxmlformats-officedocument.presentationml.presentation")
+
+
+# ── 온라인 Hub ────────────────────────────────────────────────────────────────
+# 앱이 바깥과 통하는 길은 업데이트 확인과 여기 둘뿐이다. 나가는 것은 사람이 '공유'를 눌러
+# 보낸 템플릿 문서 하나고, 환자 사진과 PPT 는 이 길에 없다.
+_ONLINE: dict[str, tuple[float, object]] = {}
+_MAX_NET = 4 * 2 ** 20
+
+
+def hub_url() -> str:
+    u = (os.environ.get("CROCS_HUB_URL") or M.cfg.paths.hub_url or "").strip()
+    return u if re.match(r"https://|http://127\.0\.0\.1[:/]", u) else ""
+
+
+def _net(query: str = "", body: dict | None = None) -> dict:
+    u = hub_url()
+    if not u:
+        raise HTTPException(404, "온라인 Hub 가 없습니다")
+    if query:
+        u += ("&" if "?" in u else "?") + query
+    req = urllib.request.Request(u, headers={"User-Agent": "CRoCs"}, data=json.dumps(body, ensure_ascii=False).encode() if body else None)
+    if body:
+        req.add_header("Content-Type", "application/json")
+    try:
+        with urllib.request.urlopen(req, timeout=20) as r:
+            raw = r.read(_MAX_NET + 1)
+        if len(raw) > _MAX_NET:
+            raise ValueError("너무 큽니다")
+        d = json.loads(raw)
+    except (OSError, ValueError) as e:
+        raise HTTPException(502, "Hub 에 연결하지 못했습니다") from e
+    if not isinstance(d, dict) or not d.get("ok"):
+        raise HTTPException(502, str((d or {}).get("error") or "Hub 오류")[:200] if isinstance(d, dict) else "Hub 오류")
+    return d
+
+
+def _from_net(raw) -> dict:
+    """받은 문서를 우리 규칙으로 다시 검사한다 — 모르는 값은 여기서 떨어진다."""
+    d = _parse(raw if isinstance(raw, dict) else {})
+    d.id = ""
+    return d.model_dump(exclude_defaults=True) | {"name": d.name, "ratio": d.ratio}
+
+
+@router.get("/api/hub/online")
+def online_list():
+    if not hub_url():
+        return {"on": False, "items": []}
+    hit = _ONLINE.get("list")
+    if not hit or time.time() - hit[0] > 300:
+        out = []
+        for it in (_net("api=list").get("items") or [])[:300]:
+            try:
+                c = _from_net({"name": it["name"], "ratio": it.get("ratio", "16:9"), "size": it.get("size"), "theme": it.get("theme", "white"),
+                               "colors": it.get("colors") or {}, "label": it.get("label") or {}, "slides": [it["cover"]]})
+                out.append({"id": str(it["id"]), "by": str(it.get("by") or "")[:40], "pages": int(it.get("pages") or 1), "doc": c})
+            except (HTTPException, KeyError, TypeError, ValueError):
+                continue                                  # 하나가 깨졌다고 목록을 못 보면 안 된다
+        _ONLINE["list"] = hit = (time.time(), out)
+    return {"on": True, "items": hit[1]}
+
+
+@router.get("/api/hub/online/{oid}")
+def online_get(oid: str):
+    if not re.fullmatch(r"[\w-]{5,100}", oid):
+        raise HTTPException(404, "템플릿이 없습니다")
+    return {"doc": _from_net(_net(f"api=get&id={oid}").get("doc"))}
+
+
+class ShareReq(BaseModel):
+    id: str
+    by: str = ""
+
+
+@router.post("/api/hub/share")
+def share(req: ShareReq):
+    """내 템플릿을 접수함으로. 로고 그림은 문서에 없고 자리만 간다. 공개는 사람이 확인한 뒤다."""
+    d = doc_of(req.id)
+    d["id"] = ""
+    _net(body={"crocs": "template", "by": req.by.strip()[:40], "doc": _from_net(d)})
+    M.S.append_audit(M.LOG_FILE, {"event": "template_share", "template": req.id, "name": d["name"]})
+    return {"ok": True}
 
 
 # ── 손으로 만든 환자 PPT ──────────────────────────────────────────────────────

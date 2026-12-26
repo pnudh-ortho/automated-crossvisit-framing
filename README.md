@@ -186,6 +186,7 @@ webapp/
   config.yaml  slot geometry, thresholds, naming defaults — paired with code
 orthoreg/      tooth segmentation & registration library
 templates/     PPT templates + the tag file that says what goes where (TEMPLATE_SPEC.md)
+hub/           online template library: Google Apps Script + how to deploy (hub/README.md)
 models/        weights live here after install (git-ignored)
 ```
 

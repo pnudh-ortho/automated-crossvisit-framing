@@ -376,8 +376,8 @@ def _made_json(tpl, mode: str) -> dict:
         "optional": sorted(tpl.optional_nos() & nos),
         "intraoral": main_io + [{"slot": slot, "slide": tpl.anchors[c].slide, **_window_json(tpl.anchors[c].window)}
                                 for slot, c in tpl.io_cells if tpl.anchors[c].slide in nos],
-        "recall": [{"slide": a.slide, "label": DT.tag_name(a.tag), **_window_json(a.window)}
-                   for a in (tpl.anchors[c] for c in tpl.places(mode).recall)],
+        "recall": [{"slide": a.slide, "cell": c, "label": DT.tag_name(a.tag), **_window_json(a.window)}
+                   for c in tpl.places(mode).recall for a in [tpl.anchors[c]]],
         "art": {str(tpl.numbers[id(t)]): t.art for t in tpl.slides if t.art and tpl.numbers[id(t)] in nos}}
 
 
@@ -4288,6 +4288,18 @@ def reference(sid: str, slot: str, visit: str = ""):
     if not ok:
         raise HTTPException(500, "기준영상을 만들지 못했습니다")
     return StreamingResponse(io.BytesIO(buf.tobytes()), media_type="image/png")
+
+
+@app.get("/api/recall/{sid}/{cell}")
+def recall_photo(sid: str, cell: str):
+    """비교 칸에 들어갈 초진 사진 — 검수 화면이 저장될 모습 그대로 보이게."""
+    s = get_session(sid)
+    if s.mode == "first" or not s.ppt_path or cell not in _places(s).recall:
+        raise HTTPException(404, "초진 사진 없음")
+    blob = _first_photo(_HUB.open_deck(s.ppt_path), s.tpl, s.tpl.anchors[cell].tag.removeprefix("first."))
+    if not blob:
+        raise HTTPException(404, "초진 사진 없음")
+    return StreamingResponse(io.BytesIO(blob), media_type="image/jpeg", headers={"Cache-Control": "private, max-age=600"})
 
 
 @app.get("/api/references/{sid}")

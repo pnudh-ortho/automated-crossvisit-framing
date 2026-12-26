@@ -1272,6 +1272,7 @@ body.tab-extra .keyhint .kh-tab, body.tab-extra .keyhint .kh-slots{display:none;
 .board.free .cell.void{border-color:var(--bad); background:rgba(120,120,120,.18);}
 .art{position:absolute; inset:0; pointer-events:none;} .art svg{display:block; width:100%; height:100%;}
 .iocell.xcell{cursor:pointer; border:0; padding:0; color:var(--ink2); font:12px var(--f-ui);}
+.iocell.recall img{width:100%; height:100%; object-fit:cover; display:block;}
 .iocell.recall{color:var(--ink2); font-size:12px; pointer-events:none;}
 .cell img{width:100%; height:100%; object-fit:cover; display:block;}
 /* 셀 썸네일은 <canvas>(840×630 고정)다. 이 규칙이 없으면 캔버스가 제 픽셀크기
@@ -1780,4 +1781,4 @@ body:not([data-mode="fast"]) #fin-tip-fast{display:none;}
 .dr{display:flex; gap:8px; align-items:center; margin-top:8px;} .dr label{flex:1; font-weight:600;} .dr input[type=number]{width:64px;} .dr input[data-d]{width:104px;}
 
 .idrule{display:flex; flex-wrap:wrap; gap:8px; align-items:center; padding:0 0 14px; margin-bottom:12px; border-bottom:1px solid var(--edge-soft);}
-.idrule b{font-weight:600; margin-right:4px;} .idrule .in{width:120px;} .idrule .in[type=number]{width:58px;} .idrule label{display:flex; gap:5px; align-items:center;} .idrule .wn{color:var(--warn);}
+.idrule b{font-weight:600; width:64px;} .idrule .brk{flex-basis:100%; height:0;} .idrule .in, .dr input:not([type=checkbox]){height:32px; padding:0 10px; border:1px solid var(--edge); border-radius:9px; background:var(--panel); color:var(--ink); font:inherit;} .idrule .in{width:120px;} .idrule .in[type=number]{width:58px;} .idrule label{display:flex; gap:5px; align-items:center;} .idrule .wn{color:var(--warn);}

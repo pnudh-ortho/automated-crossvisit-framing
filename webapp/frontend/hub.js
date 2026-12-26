@@ -401,8 +401,8 @@ function drawList(v){
     const th = t.builtin ? `<span class="th" style="--ar:4/3;width:100%">${svg(clone(layoutsOf("visit", "4:3").find(l => l.id === "v3").slides[0]), {ratio: "4:3", theme: "black", colors: {}, label: {date: "yy.mm.dd", visit: "letter"}}).replace("#L", "(재진 L)")}</span>`
       : d ? box(d, `data-ed="${t.id}"`) : `<button class="th" data-ed="${t.id}" style="--ar:4/3;width:100%"></button>`;
     return card(th, t.name, `${t.default ? `<b class="badge">기본</b>` : ""}<span>${t.ratio} · ${t.pages}장</span>`,
-      (t.default ? "" : `<button class="lk" data-df="${t.id}">기본으로</button>`) + (t.builtin ? "" : `<button class="lk" data-ed="${t.id}">편집</button><button class="lk" data-cp="${t.id}">복제</button><button class="lk" data-ex="${t.id}">내보내기</button><button class="rd" data-rm="${t.id}">삭제</button>`));
-  }).join("")}</div><div id="online"></div><h2>템플릿</h2><div class="lcards">${pres.map((d, i) => card(box(d, `data-pr="${i}"`), d.name, `<span>${d.ratio} · ${d.slides.length}장</span>`, "")).join("")}</div></div></div>`;
+      (t.default ? "" : `<button class="lk" data-df="${t.id}">기본으로</button>`) + (t.builtin ? "" : `<button class="lk" data-ed="${t.id}">편집</button><button class="lk" data-cp="${t.id}">복제</button><button class="lk" data-ex="${t.id}">내보내기</button>${ONLINE_ON ? `<button class="lk" data-sh="${t.id}">공유</button>` : ""}<button class="rd" data-rm="${t.id}">삭제</button>`));
+  }).join("")}</div><div id="online"></div><h2>기본 템플릿</h2><div class="lcards">${pres.map((d, i) => card(box(d, `data-pr="${i}"`), d.name, `<span>${d.ratio} · ${d.slides.length}장</span>`, "")).join("")}</div></div></div>`;
   const need = LIST.filter(t => !t.builtin && !TDOC[t.id + "@" + t.rev]);
   if(need.length) Promise.all(need.map(async t => { TDOC[t.id + "@" + t.rev] = norm((await api(`/api/templates/${t.id}`)).doc); })).then(() => VIEW === "list" && drawList(v)).catch(e => toast(e.message, true));
   const doc = id => { const t = LIST.find(x => x.id === id); return clone(TDOC[id + "@" + t.rev]); };
@@ -412,11 +412,30 @@ function drawList(v){
     else if(d.ed){ if(DOC.id !== d.ed && !await leave()) return; if(DOC.id !== d.ed || !DIRTY) open(norm(doc(d.ed))); go("build"); }
     else if(d.cp){ if(await leave()){ const c = norm(doc(d.cp)); c.id = ""; c.name = (c.name + " 복사본").slice(0, 60); open(c, true); go("build"); } }
     else if(d.ex) exportDoc(doc(d.ex));
+    else if(d.sh) shareDoc(d.sh, doc(d.sh));
+    else if(d.on) busy(async () => { const r = await api(`/api/hub/online/${encodeURIComponent(d.on)}`); if(await leave()) adoptDoc(r.doc); });
     else if(d.df) busy(async () => { LIST = (await api(`/api/templates/${d.df}/default`, {method: "POST"})).templates; render(); });
     else if(d.rm){ const t = LIST.find(x => x.id === d.rm); if(await ask(`'${t.name}' 삭제`, `<p style="margin:0">이 템플릿으로 만든 환자 PPT는 그대로 이어 쓸 수 있습니다.</p>`, "삭제"))
       busy(async () => { LIST = (await api(`/api/templates/${d.rm}`, {method: "DELETE"})).templates; if(DOC.id === d.rm) DOC.id = ""; render(); }); }
   };
-  if(window.drawOnline) window.drawOnline($("#online"));
+  if(ONLINE_ON) drawOnline($("#online"));
+}
+/* 온라인 목록. 연결이 안 돼도 나머지 화면은 그대로 쓴다 */
+let ONLINE_ON = false, ONLINE = null;
+function drawOnline(host){
+  const show = () => { if(!host.isConnected) return; host.innerHTML = !ONLINE.length ? "" : `<h2>PPT Template Hub<span>${ONLINE.length}</span></h2><div class="lcards">${ONLINE.map(o => { const d = norm(o.doc);
+    return `<div class="lc"><div class="card"><button class="th" data-on="${esc(o.id)}" style="--ar:4/3;width:100%">${svg(d.slides[0], d)}</button><div class="nm">${esc(d.name)}<span>${esc(o.by || "")}</span></div></div><div class="tools" style="color:var(--ink3)">${d.ratio} · ${o.pages}장</div></div>`; }).join("")}</div>`; };
+  if(ONLINE) return show();
+  host.innerHTML = `<h2>PPT Template Hub</h2><p style="color:var(--ink3)">불러오는 중</p>`;
+  api("/api/hub/online").then(r => { ONLINE = r.items; show(); }).catch(e => { if(host.isConnected) host.innerHTML = `<h2>PPT Template Hub</h2><p style="color:var(--ink3)">${esc(e.message)}</p>`; });
+}
+/* 공유 전에 나가는 글을 모두 보여 준다. 사진 · 로고는 문서에 없다 */
+async function shareDoc(id, d){
+  const texts = [...new Set(d.slides.flatMap(s => s.els.flatMap(e => [e.text || "", ...(e.rows || []).flat()])).map(t => t.trim()).filter(Boolean))];
+  const r = await ask("공유", `<div style="width:min(520px,80vw)"><input class="in" name="by" maxlength="40" placeholder="병원 이름 (선택)"><h4 style="margin:16px 0 4px;font-size:13px;color:var(--ink3)">환자 정보 확인</h4><div class="keep" style="max-height:44vh;overflow:auto">${texts.map(t => `<label>${esc(t)}</label>`).join("") || "글 없음"}</div>
+    <label style="display:flex;gap:8px;margin-top:14px"><input type="checkbox" name="ok" value="1" required> 환자 정보 없음</label></div>`, "보내기");
+  if(!r) return; if(!r.ok) return toast("환자 정보 확인 필요", true);
+  await busy(async () => { await api("/api/hub/share", {method: "POST", json: {id, by: r.by || ""}}); toast("보냄 · 확인 후 공개"); });
 }
 /* 저장된 문서는 기본값을 뺀 것이라 빠진 것을 채운다 */
 function norm(d){
@@ -444,7 +463,7 @@ function adoptDoc(d){ d = norm(d); d.id = ""; d.logo.on = d.logo.on && Object.ke
 addEventListener("beforeunload", e => { if(DIRTY) e.preventDefault(); });
 (async () => {
   const [a, b, t] = await Promise.all([api("/api/hub/layouts?ratio=16:9"), api("/api/hub/layouts?ratio=4:3"), api("/api/templates")]);
-  LAY = {"16:9": a, "4:3": b}; THEMES = a.themes; LIST = t.templates;
+  LAY = {"16:9": a, "4:3": b}; THEMES = a.themes; LIST = t.templates; ONLINE_ON = !!t.online;
   await loadLogos(t);
   const q = new URLSearchParams(location.search);
   let draft = null; try{ draft = JSON.parse(localStorage.getItem(DRAFT)); }catch(e){}

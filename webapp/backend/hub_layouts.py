@@ -233,7 +233,7 @@ def _visit(W, M):
     fw = W * .32
     fs = (W - fw - 28) / 3
     bar = min(w, 94)
-    cmpw = (W - 44) / 5
+    cmpw = (W - 52) / 5
     top = [T(f"{DATE}  {NO}", 10, 15, 8, True, 130)]
     grid = ROW(TOP, 10, 22, w) + ROW(OCC, 10, 25 + h, w)
     x3 = 10 + 2 * (w + 3)
@@ -267,8 +267,8 @@ def _visit(W, M):
                 *ROW(OCC, 16 + fw, 27 + fs * .75, fs, 2), MEMO(16 + fw, 34 + fs * 1.5, W - fw - 26, H - 46 - fs * 1.5)],
         "v16": [*top, *grid, F("f", x3, 25 + h, w / 2 - 1, h), F("s", x3 + w / 2 + 1, 25 + h, w / 2 - 1, h)],
         "v8": [e for i, (n, tags, d) in enumerate([("초진", [f"first.{t}" for t in IO5], "{first_date}"), ("오늘", IO5, DATE)])
-               for e in (T(n, 6, 54 + i * 78, 7.5, True, 28), *ROW(tags, 34, 24 + i * 78, cmpw, 2),
-                         T(d, 34, 34 + cmpw * .75 + i * 78, 7))],
+               for e in (T(n, 6, 54 + i * 78, 7.5, True, 28), *ROW(tags, 32, 24 + i * 78, cmpw, 2),
+                         T(d, 32, 34 + cmpw * .75 + i * 78, 7))],
         "v9": [T("초진", 10, 20, 9, True), T(f"{NO}", 16 + (W - 26) / 2, 20, 9, True),
                *ROW(["first.io.front", "io.front"], 10, 30, (W - 26) / 2, 6),
                T("{first_date}", 10, 42 + (W - 26) * .375, 7.5), T(DATE, 16 + (W - 26) / 2, 42 + (W - 26) * .375, 7.5)],

@@ -18,6 +18,7 @@ class Paths(BaseModel):
     root: str
     # PPT 양식(태그 파일). PPT 는 그 파일이 가리킨다 — backend/deck_template.py
     deck_template: str = "../templates/pnudh.template.json"
+    hub_url: str = ""
     models_dir: str
     log_file: str
 

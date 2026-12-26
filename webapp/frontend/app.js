@@ -2601,18 +2601,22 @@ function drawStaged(){
 const dlg = () => el("dlg-new");
 /* 환자번호 규칙 — 병원이 설정에서 정한다. 저장 위치에 함께 있어 모든 컴퓨터에 적용된다 */
 const idRule = (k = "ortho") => (RULES.ids && RULES.ids[k]) || {name: "교정번호", min: RULES.ortho_digits || 5, max: RULES.ortho_digits || 5, free: false, sample: "22222"};
+const ID_ROWS = {ortho: "idr", hospital: "idh"};
 function drawIdRule(){
-  const o = idRule(); el("idr-name").value = o.name; el("idr-min").value = o.min; el("idr-max").value = o.max; el("idr-free").checked = o.free;
+  for(const [k, p] of Object.entries(ID_ROWS)){
+    const o = idRule(k); el(p + "-name").value = o.name; el(p + "-min").value = o.min; el(p + "-max").value = o.max; el(p + "-free").checked = o.free;
+  }
 }
-async function saveIdRule(ortho){
+async function saveIdRule(rules){
   try{
-    const r = await api("/api/id-rules", {method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify({ortho})});
-    await loadPatients(); drawIdRule(); patRender(); patCheck();
+    const r = await api("/api/id-rules", {method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify(rules)});
+    await loadPatients(); drawIdRule(); await patLoad();
     el("idr-msg").textContent = `환자 ${r.read}명 읽음` + (r.skipped ? ` · 못 읽음 ${r.skipped}` : ""); el("idr-msg").className = r.skipped ? "wn" : "";
   }catch(e){ el("idr-msg").textContent = e.message; el("idr-msg").className = "wn"; }
 }
-el("idr-save").onclick = () => saveIdRule({name: el("idr-name").value.trim(), min: +el("idr-min").value, max: +el("idr-max").value, free: el("idr-free").checked});
-el("idr-reset").onclick = () => saveIdRule(null);
+el("idr-save").onclick = () => saveIdRule(Object.fromEntries(Object.entries(ID_ROWS).map(([k, p]) => [k,
+  {name: el(p + "-name").value.trim(), min: +el(p + "-min").value, max: +el(p + "-max").value, free: el(p + "-free").checked}])));
+el("idr-reset").onclick = () => saveIdRule({});
 function openNewDialog(){
   const o = idRule(), len = o.min === o.max ? `${o.min}자리` : `${o.min}~${o.max}자리`;
   el("new-rules").textContent = RULES.ids && RULES.ids.custom ? ""
@@ -2622,6 +2626,7 @@ function openNewDialog(){
   el("f-ortho").inputMode = o.free ? "text" : "numeric";
   el("f-ortho").placeholder = o.free ? len : `${len} 숫자`;
   for(const id of ["f-name","f-ortho"]) el(id).value = "";
+  el("new-ok").textContent = `차수 ${vn("A", TEMPLATES.find(t => t.default))}로 시작 ▶`;
   el("new-err").textContent = "";
   syncPreview();
   dlg().showModal();
@@ -2910,6 +2915,11 @@ async function drawBoardExtras(){
 function recallCell(r){
   const d = document.createElement("div"); d.className = "iocell empty recall"; d.textContent = r.label;
   d.style.cssText = `left:${r.x / CASE.slide_w * 100}%;top:${r.y / CASE.slide_h * 100}%;width:${r.w / CASE.slide_w * 100}%;height:${r.h / CASE.slide_h * 100}%`;
+  if(SESSION && SESSION.mode !== "first" && r.cell){          // 재진이면 저장될 초진 사진을 그대로 보인다
+    const im = new Image(); im.alt = r.label;
+    im.onload = () => { d.textContent = ""; d.classList.remove("empty"); d.appendChild(im); };
+    im.src = `/api/recall/${SESSION.session_id}/${encodeURIComponent(r.cell)}`;
+  }
   return d;
 }
 let BRAND = {};
@@ -4169,7 +4179,7 @@ function patRenderSaved(){
     box.appendChild(r);
   });
 }
-const PAT_FIELDS = {name: "이름", hospital_id: "병원번호", get ortho_id(){ return idRule().name; }};
+const PAT_FIELDS = {name: "이름", get hospital_id(){ return idRule("hospital").name; }, get ortho_id(){ return idRule().name; }};
 const lenOf = r => r.min === r.max ? r.min : `${r.min}~${r.max}`;
 const patFields = () => PAT_FIELDS;
 

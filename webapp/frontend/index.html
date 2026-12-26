@@ -295,7 +295,7 @@
   <p class="err" id="new-err"></p>
   <menu>
     <button class="btn" id="new-cancel">취소</button>
-    <button class="btn primary" id="new-ok">시작 ▶</button>
+    <button class="btn primary" id="new-ok">차수 A로 시작 ▶</button>
   </menu>
 </dialog>
 
@@ -353,6 +353,10 @@
       <input id="idr-name" class="in" maxlength="20" aria-label="번호 이름" placeholder="차트번호">
       <input id="idr-min" class="in" type="number" min="1" max="20" aria-label="최소 자릿수"><span>~</span><input id="idr-max" class="in" type="number" min="1" max="20" aria-label="최대 자릿수"><span>자리</span>
       <label><input type="checkbox" id="idr-free"> 영문 · -</label>
+      <span class="brk"></span><b>선택 번호</b>
+      <input id="idh-name" class="in" maxlength="20" aria-label="선택 번호 이름" placeholder="병원번호">
+      <input id="idh-min" class="in" type="number" min="1" max="20" aria-label="선택 번호 최소 자릿수"><span>~</span><input id="idh-max" class="in" type="number" min="1" max="20" aria-label="선택 번호 최대 자릿수"><span>자리</span>
+      <label><input type="checkbox" id="idh-free"> 영문 · -</label>
       <button class="btn" id="idr-save">저장</button><button class="btn ghost" id="idr-reset">처음대로</button>
       <span id="idr-msg"></span></div>
     <div class="seg" id="pat-kind" style="margin:2px 0 8px">

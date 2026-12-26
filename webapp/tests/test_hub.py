@@ -444,3 +444,93 @@ def test_숫자로_세는_병원은_파일_이름도_숫자다(patient):
     assert all("/54321_1 (" in "/" + f or f.endswith(".pptx") for f in done["files"]), done["files"]
     row = client.get("/api/patient", params={"folder": FOLDER}).json()
     assert row["style"] == {"visit": "num", "made": True} and row["visits"] == ["A"] and row["confirm"] is False
+
+
+# ── 온라인 Hub ────────────────────────────────────────────────────────────────
+@pytest.fixture
+def online(monkeypatch):
+    """구글 스크립트(hub/Code.gs) 흉내. 목록 · 받기 · 접수."""
+    import threading
+    from http.server import BaseHTTPRequestHandler, HTTPServer
+    from urllib.parse import parse_qs, urlparse
+    box = {"sent": [], "docs": {"abcde1": _doc({"info": "i1", "visit": "v2"}), "broken1": {"name": "깨짐"}}}
+
+    class Srv(BaseHTTPRequestHandler):
+        def _out(self, o):
+            b = json.dumps(o, ensure_ascii=False).encode()
+            self.send_response(200)
+            self.end_headers()
+            self.wfile.write(b)
+
+        def do_GET(self):
+            q = {k: v[0] for k, v in parse_qs(urlparse(self.path).query).items()}
+            if q.get("api") == "list":
+                self._out({"ok": True, "items": [{"id": k, "name": d["name"], "by": "<b>가상</b>", "ratio": d.get("ratio"), "pages": 2,
+                                                  "cover": (d.get("slides") or [None])[-1]} for k, d in box["docs"].items()]})
+            else:
+                d = box["docs"].get(q.get("id"))
+                self._out({"ok": True, "doc": d} if d else {"ok": False, "error": "없는 템플릿입니다"})
+
+        def do_POST(self):
+            box["sent"].append(json.loads(self.rfile.read(int(self.headers["Content-Length"]))))
+            self._out({"ok": True})
+
+        def log_message(self, *a):
+            pass
+    s = HTTPServer(("127.0.0.1", 0), Srv)
+    threading.Thread(target=s.serve_forever, daemon=True).start()
+    monkeypatch.setenv("CROCS_HUB_URL", f"http://127.0.0.1:{s.server_port}/")
+    H._ONLINE.clear()
+    yield box
+    s.shutdown()
+    H._ONLINE.clear()
+
+
+def test_온라인_목록을_받아_쓰고_내_것을_보낸다(online):
+    r = client.get("/api/hub/online").json()
+    assert r["on"] and [i["id"] for i in r["items"]] == ["abcde1"], "깨진 것은 빼고 보여 준다"
+    doc = client.get("/api/hub/online/abcde1").json()["doc"]
+    assert _save(doc)["rev"] == 1
+    assert client.get("/api/hub/online/nothing").status_code == 502
+    client.post("/api/brand/light", files={"file": ("l.png", _png(), "image/png")})
+    mine = _doc({"visit": "v1"})
+    mine["slides"][0]["els"].append({"t": "logo", "x": 25, "y": 17, "w": 6, "h": 1.5})
+    tid = _save(mine)["id"]
+    assert client.post("/api/hub/share", json={"id": tid, "by": "가상치과"}).status_code == 200
+    sent = online["sent"][0]
+    assert sent["by"] == "가상치과" and sent["doc"].get("id", "") == "" and "png" not in json.dumps(sent).lower()
+    assert any(e["t"] == "logo" for e in sent["doc"]["slides"][0]["els"]), "로고 자리는 남아야 받는 쪽 로고가 들어간다"
+
+
+def test_주소가_없으면_온라인은_꺼져_있다(monkeypatch):
+    monkeypatch.delenv("CROCS_HUB_URL", raising=False)
+    assert client.get("/api/hub/online").json() == {"on": False, "items": []}
+    assert client.get("/api/templates").json()["online"] is False
+    monkeypatch.setenv("CROCS_HUB_URL", "file:///etc/passwd")
+    assert client.get("/api/hub/online").json()["on"] is False
+
+
+def test_연결이_안_되면_까닭만_말한다(monkeypatch):
+    monkeypatch.setenv("CROCS_HUB_URL", "http://127.0.0.1:9/")
+    H._ONLINE.clear()
+    r = client.get("/api/hub/online")
+    assert r.status_code == 502 and "연결하지 못했습니다" in r.json()["detail"]
+
+
+def test_선택_번호_형식도_병원이_정한다(_rules_back):
+    (M.ROOT / "홍길동_AB12_77").mkdir()
+    r = client.post("/api/id-rules", json={"ortho": {"name": "차트번호", "min": 1, "max": 4},
+                                           "hospital": {"name": "등록번호", "min": 2, "max": 6, "free": True}}).json()
+    assert r["read"] == 1 and r["rules"]["hospital"]["name"] == "등록번호"
+    p = client.get("/api/patients").json()["patients"][0]
+    assert (p["ortho_id"], p["hospital_id"]) == ("77", "AB12")
+
+
+def test_비교_칸의_초진_사진을_검수_화면에도_보인다(patient):
+    _save(_doc({"visit": "v8"}))
+    r, _done, _p = _visit()
+    cell = r["case"]["recall"][0]["cell"]
+    r2 = client.post("/api/session", json={"folder": FOLDER}).json()
+    got = client.get(f"/api/recall/{r2['session_id']}/{cell}")
+    assert got.status_code == 200 and got.content[:2] == b"\xff\xd8"
+    assert client.get(f"/api/recall/{r2['session_id']}/none").status_code == 404
