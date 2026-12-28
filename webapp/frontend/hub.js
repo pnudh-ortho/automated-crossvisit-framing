@@ -5,7 +5,7 @@ const clone = o => JSON.parse(JSON.stringify(o));
 const nid = () => "e" + Math.random().toString(36).slice(2, 10);
 const SIZE = {"16:9": [33.867, 19.05], "4:3": [25.4, 19.05]};
 const DRAFT = "crocs-hub-draft";
-let LAY = {}, THEMES = {}, LOGOS = {}, LOGO_AR = {}, LIST = [], DOC = null, VIEW = "build", SEC = "info", ACTION = 0;
+let LAY = {}, THEMES = {}, LOGOS = {}, LOGO_AR = {}, PAPER = [], CUT = [], LIST = [], DOC = null, VIEW = "build", SEC = "info", ACTION = 0;
 let CUR = 0, SEL = new Set(), HIST = [], FUT = [], CLIP = [], SNAP = true, GRID = false, DIRTY = false;
 
 /* ── 서버 ── */
@@ -43,7 +43,7 @@ function made(key, lay){
 }
 function newDoc(ratio = "16:9", picks = {info: "i1", face: "f1", io: "o1", visit: "v1", xray: "x1"}, more = {}){
   const d = {format: 1, id: "", name: "새 템플릿", ratio, theme: "white", colors: {}, label: {date: "yyyy.mm.dd", visit: "num"},
-    logo: {on: Object.keys(LOGOS).length > 0, size: "m", pos: "auto", scope: "all"},
+    logo: {on: Object.keys(LOGOS).length > 0, size: "m", pos: "auto", scope: "all", mark: 0},
     sections: LAY[ratio].sections.map(({key, name, use, required}) => ({key, name, use, required: !!required})), slides: [], ...more};
   DOC = d;
   for(const s of d.sections){
@@ -137,19 +137,25 @@ function logoSpot(s, ar){
   }
   return null;
 }
+/* 워터마크: 한가운데 크게, 맨 뒤에. 사진이 그 위를 덮는다 */
+function markEl(ar, op = DOC.logo.mark || 10){
+  const [W, H] = size(), w = Math.min(H * .6 * ar, W * .6), h = w / ar;
+  return {id: nid(), t: "logo", mark: true, auto: true, op, x: (W - w) / 2, y: (H - h) / 2, w, h};
+}
 /* 자동 위치인 로고만 다시 잡는다. 사람이 옮긴 로고는 그대로 둔다 */
 function placeLogos(){
   const ar = LOGO_AR.light || LOGO_AR.dark;
   DOC.slides.forEach((s, i) => {
-    const mine = s.els.filter(e => e.t === "logo" && !e.auto);
+    const own = s.els.filter(e => e.t === "logo" && !e.auto), mine = own.filter(e => !e.mark);
     s.els = s.els.filter(e => !(e.t === "logo" && e.auto));
+    if(DOC.logo.mark && ar && !s.nomark && own.length === mine.length && !(DOC.logo.scope === "first" && i)) s.els.unshift(markEl(ar));
     if(!DOC.logo.on || !ar || s.nologo || mine.length || (DOC.logo.scope === "first" && i)) return;
     const b = logoSpot(s, ar);
     if(b) s.els.push({id: nid(), t: "logo", auto: true, ...b});
   });
 }
 async function loadLogos(info){
-  LOGOS = {}; LOGO_AR = {};
+  LOGOS = {}; LOGO_AR = {}; PAPER = info.paper || []; CUT = info.cut || [];
   await Promise.all((info.logos || []).map(k => new Promise(ok => {
     const url = `/api/brand/${k}.png?t=${info.logo_at[k]}`, im = new Image();
     im.onload = () => { LOGOS[k] = url; LOGO_AR[k] = im.naturalWidth / im.naturalHeight; ok(); }; im.onerror = ok; im.src = url;
@@ -160,23 +166,27 @@ function logoPop(btn){
   const p = document.createElement("div"); p.className = "pop"; btn.classList.add("on");
   const r = btn.getBoundingClientRect(); p.style.top = r.bottom + 10 + "px"; p.style.left = Math.max(10, Math.min(innerWidth - 376, r.left - 130)) + "px";
   const has = Object.keys(LOGOS).length > 0;
-  const opt = (k, list) => `<div class="op">${list.map(([v, t]) => `<button data-k="${k}" data-v="${v}" class="${DOC.logo[k] === v ? "on" : ""}">${t}</button>`).join("")}</div>`;
+  const opt = (k, list) => `<div class="op">${list.map(([v, t]) => `<button data-k="${k}" data-v="${v}" class="${(DOC.logo[k] || 0) === v ? "on" : ""}">${t}</button>`).join("")}</div>`;
   p.innerHTML = `<h4>로고</h4><div class="two">${["light", "dark"].map(k => `<button data-up="${k}" class="${k === "dark" ? "d" : ""} ${LOGOS[k] ? "has" : ""}">${LOGOS[k] ? `<img src="${LOGOS[k]}" alt="">` : "+ PNG"}</button>`).join("")}
-    ${[["light", "밝은 배경"], ["dark", "어두운 배경"]].map(([k, t]) => `<p>${t}${LOGOS[k] ? `<button data-rm="${k}">삭제</button>` : ""}</p>`).join("")}</div>` +
-    (has ? `<h4>표시</h4>${`<div class="op"><button data-on="1" class="${DOC.logo.on ? "on" : ""}">넣기</button><button data-on="" class="${DOC.logo.on ? "" : "on"}">빼기</button></div>`}
+    ${[["light", "밝은 배경"], ["dark", "어두운 배경"]].map(([k, t]) => `<p>${t}${LOGOS[k] ? `${CUT.includes(k) ? `<button data-cut="${k}">배경 되돌리기</button>` : PAPER.includes(k) ? `<button data-cut="${k}">배경 지우기</button>` : ""}<button data-rm="${k}">삭제</button>` : ""}</p>`).join("")}</div>` +
+    (has ? `<h4>워터마크</h4>${opt("mark", [[0, "없음"], [6, "연하게"], [10, "보통"], [18, "진하게"]])}
+    <h4>로고 표시</h4>${`<div class="op"><button data-on="1" class="${DOC.logo.on ? "on" : ""}">넣기</button><button data-on="" class="${DOC.logo.on ? "" : "on"}">빼기</button></div>`}
     <h4>위치</h4>${opt("pos", [["auto", "자동"], ["tl", "좌상"], ["tr", "우상"], ["bl", "좌하"], ["br", "우하"]])}
     <h4>크기</h4>${opt("size", [["s", "작게"], ["m", "보통"], ["l", "크게"]])}
     <h4>적용</h4>${opt("scope", [["all", "전체"], ["first", "첫 장만"]])}` : "") + `<div class="end"><button class="btn p" data-x>완료</button></div>`;
   document.body.append(p);
-  const again = () => { render(); p.remove(); const b = $("#lgb"); if(b) logoPop(b); };
+  const again = () => { render(); $$(".pop").forEach(x => x.remove()); const b = $("#lgb"); if(b) logoPop(b); };
   p.onclick = e => {
     const b = e.target.closest("button"); if(!b) return;
     if("x" in b.dataset){ p.remove(); $("#lgb").classList.remove("on"); }
     else if(b.dataset.up){ upload("#f-png", async f => { const r = await sendLogo(b.dataset.up, f); if(r){ DOC.logo.on = true; placeLogos(); commit(); again(); } }); }
     else if(b.dataset.rm) busy(async () => { await loadLogos(await api(`/api/brand/${b.dataset.rm}`, {method: "DELETE"})); placeLogos(); commit(); again(); });
-    else if("on" in b.dataset){ DOC.logo.on = !!b.dataset.on; if(DOC.logo.on) DOC.slides.forEach(s => delete s.nologo); else DOC.slides.forEach(s => s.els = s.els.filter(x => x.t !== "logo")); placeLogos(); commit(); again(); }
+    else if(b.dataset.cut) busy(async () => { await loadLogos(await api(`/api/brand/${b.dataset.cut}/cut`, {method: "POST"})); again(); });
+    else if(b.dataset.k === "mark"){ const v = DOC.logo.mark = +b.dataset.v;         // 옮겨 둔 워터마크는 자리를 지키고 진하기만 바꾼다
+      for(const s of DOC.slides){ if(!v) s.els = s.els.filter(x => !x.mark); else { delete s.nomark; s.els.forEach(x => { if(x.mark) x.op = v; }); } } placeLogos(); commit(); again(); }
+    else if("on" in b.dataset){ DOC.logo.on = !!b.dataset.on; if(DOC.logo.on) DOC.slides.forEach(s => delete s.nologo); else DOC.slides.forEach(s => s.els = s.els.filter(x => x.t !== "logo" || x.mark)); placeLogos(); commit(); again(); }
     else if(b.dataset.k){ DOC.logo[b.dataset.k] = b.dataset.v; DOC.logo.on = true;
-      DOC.slides.forEach(s => s.els.forEach(x => { if(x.t === "logo") x.auto = true; })); placeLogos(); commit(); again(); }
+      DOC.slides.forEach(s => s.els.forEach(x => { if(x.t === "logo" && !x.mark) x.auto = true; })); placeLogos(); commit(); again(); }
   };
   p.ondragover = e => e.preventDefault();
   p.ondrop = async e => { e.preventDefault(); const b = e.target.closest("[data-up]"), f = e.dataTransfer.files[0];
@@ -228,20 +238,29 @@ function drawBuild(v){
       <div class="sw">${Object.entries(THEMES).map(([k, t]) => `<button data-th="${k}" title="${t.name}" style="background:#${t.bg}" class="${DOC.theme === k && !DOC.colors.bg ? "on" : ""}"></button>`).join("")}
         <label title="다른 색" class="${DOC.colors.bg ? "on" : ""}" style="${DOC.colors.bg ? `background:#${P.bg};color:transparent` : ""}">+<input type="color" value="#${P.bg}" data-bg></label></div>
       <div class="seg">${["16:9", "4:3"].map(r => `<button data-r="${r}" class="${DOC.ratio === r && !DOC.size ? "on" : ""}">${r}</button>`).join("")}</div></div>
-    <div class="cards" data-sec="${esc(SEC)}">${lays.map(l => `<div class="card ${on.has(l.id) ? "on" : ""}"><button class="th" data-l="${l.id}" aria-pressed="${on.has(l.id)}" aria-label="${esc(l.name)}" style="width:100%">${svg(withLogo(l.slides[0]))}</button><i class="ck" style="font-style:normal">✓</i>
+    <div class="cards" data-sec="${esc(SEC)}">${lays.map(l => `<div class="card ${on.has(l.id) ? "on" : ""}"><button class="th" data-z="${l.id}" aria-label="${esc(l.name)} 크게 보기" style="width:100%">${svg(withLogo(l.slides[0]))}</button><button class="ck" data-l="${l.id}" aria-pressed="${on.has(l.id)}" aria-label="${esc(l.name)} 선택" title="선택">✓</button>
       ${on.size && !on.has(l.id) ? `<button class="more" data-more="${l.id}">+ 추가</button>` : ""}<div class="nm">${esc(l.name)}${l.slides.length > 1 ? ` · ${l.slides.length}장` : ""}<span>${esc(l.by || "")}</span></div></div>`).join("")}
-      ${ofSec(SEC).filter(s => !lays.some(l => l.id === s.layout)).map(s => `<div class="card on"><button class="th" data-own="${DOC.slides.indexOf(s)}" style="width:100%">${svg(s)}</button><i class="ck" style="font-style:normal">✓</i><div class="nm">${esc(s.name || "내 PPT")}<span>${esc(s.by || "")}</span></div></div>`).join("")}
+      ${ofSec(SEC).filter(s => !lays.some(l => l.id === s.layout)).map(s => `<div class="card on"><button class="th" data-mine="${DOC.slides.indexOf(s)}" aria-label="크게 보기" style="width:100%">${svg(s)}</button><button class="ck" data-own="${DOC.slides.indexOf(s)}" aria-pressed="true" aria-label="빼기" title="빼기">✓</button><div class="nm">${esc(s.name || "내 PPT")}<span>${esc(s.by || "")}</span></div></div>`).join("")}
       <button class="card" data-up><span class="th own">+ PPT 업로드</span></button></div></div></div>
     <div class="foot"><div class="t"><input class="name" id="name" value="${esc(DOC.name)}" maxlength="60" aria-label="템플릿 이름"><span>${DOC.slides.length}장</span></div>
-      <div class="strip">${DOC.sections.map(s => { const l = ofSec(s.key); return `<button data-sec="${esc(s.key)}" class="${s.key === SEC ? "now" : ""}">${l.length ? `<span class="th">${svg(l[0])}${l.length > 1 ? `<u>${l.length}장</u>` : ""}</span>` : `<span class="th e">미선택</span>`}${esc(s.name)}</button>`; }).join("")}</div>
+      <div class="strip">${DOC.sections.map(s => { const l = ofSec(s.key); return `<button data-sec="${esc(s.key)}" ${l.length ? `data-mine="${DOC.slides.indexOf(l[0])}"` : ""} class="${s.key === SEC ? "now" : ""}">${l.length ? `<span class="th">${svg(l[0])}${l.length > 1 ? `<u>${l.length}장</u>` : ""}</span>` : `<span class="th e">미선택</span>`}${esc(s.name)}</button>`; }).join("")}</div>
       <button class="btn" data-edit ${DOC.slides.length ? "" : "disabled"}>칸 편집</button><button class="btn p" data-save ${DOC.slides.some(s => s.use === "visit") ? "" : "disabled"}>저장</button></div></div>`;
   $(".cards", v).scrollTop = top;
+  const toggle = (id, more) => {
+    if(!more && on.has(id)){
+      if(sec.required && ofSec(SEC).every(s => s.layout === id)) return toast(`${sec.name} 필요`, true);
+      DOC.slides = DOC.slides.filter(s => !(s.section === SEC && s.layout === id)); placeLogos(); commit();
+    }else pick(SEC, made(SEC, lays.find(l => l.id === id)), more);
+    render();
+  };
   v.onclick = e => {
     const b = e.target.closest("button"); if(!b) return; const d = b.dataset;
-    if(d.sec){ SEC = d.sec; render(); }
-    else if(d.l){ if(on.has(d.l)){ if(sec.required && on.size < 2) return; DOC.slides = DOC.slides.filter(s => !(s.section === SEC && s.layout === d.l)); placeLogos(); commit(); } else pick(SEC, made(SEC, lays.find(l => l.id === d.l))); render(); }
+    if(d.sec){ SEC = d.sec; render(); if(d.mine) zoomMine(+d.mine); }
+    else if(d.z) zoomLayouts(lays, d.z, on, toggle);
+    else if(d.mine) zoomMine(+d.mine);
+    else if(d.l) toggle(d.l);
     else if(d.more){ pick(SEC, made(SEC, lays.find(l => l.id === d.more)), true); render(); }
-    else if(d.own){ CUR = +d.own; go("edit"); }
+    else if(d.own) removeSlide(+d.own);
     else if("up" in d) upload("#f-ppt", f => importPpt(f, SEC));
     else if(d.th){ DOC.theme = d.th; DOC.colors = {}; commit(); render(); }
     else if(d.r) setRatio(d.r);
@@ -256,10 +275,55 @@ function drawBuild(v){
   dragList($(".nav", v), ".st", (from, to) => { const [s] = DOC.sections.splice(from, 1); DOC.sections.splice(to, 0, s);
     const o = DOC.sections.map(x => x.key); DOC.slides = DOC.slides.map((s, i) => [s, i]).sort((a, b) => o.indexOf(a[0].section) - o.indexOf(b[0].section) || a[1] - b[1]).map(x => x[0]); placeLogos(); commit(); render(); });
 }
+function removeSlide(i){
+  const s = DOC.slides[i], sec = secOf(s.section);
+  if(sec && sec.required && ofSec(s.section).length < 2) return toast(`${sec.name} 필요`, true);
+  DOC.slides.splice(i, 1); placeLogos(); commit(); render();
+}
+
+/* ── 크게 보기 ─────────────────────────────────────────────────────────────────
+   pages: [{s, d, name, sub, key}] 를 ← → 로 넘긴다. acts(page) 는 그 장에서 할 일 —
+   첫 단추가 Enter 다. 할 일을 하면 창을 닫는다. */
+function zoom(pages, at, acts, onClose){
+  const d = $("#zoom"); let i = Math.max(0, at), list = [];
+  const draw = () => {
+    const p = pages[i], [W, H] = p.size || size(p.d); list = acts ? acts(p) : [];
+    d.innerHTML = `<div class="zm" style="--ar:${W}/${H};--r:${W / H}"><div class="zh"><b>${esc(p.name)}</b><span>${esc(p.sub || "")}</span><i></i><span>${i + 1} / ${pages.length}</span><button class="btn ic" data-x aria-label="닫기">×</button></div>
+      <div class="zs">${p.svg || svg(p.s, p.d)}</div>
+      <div class="zf"><button class="btn ic" data-go="-1" aria-label="이전" ${pages.length < 2 ? "hidden" : ""}>←</button><button class="btn ic" data-go="1" aria-label="다음" ${pages.length < 2 ? "hidden" : ""}>→</button><i></i>
+      ${list.map((a, k) => `<button class="btn ${k ? "" : "p"}" data-act="${k}" ${a.off ? "disabled" : ""}>${esc(a.t)}</button>`).reverse().join("")}</div></div>`;
+  };
+  const step = n => { i = (i + n + pages.length) % pages.length; draw(); };
+  const act = k => { const a = list[k]; if(!a || a.off) return; d.close(); a.fn(); };
+  draw(); if(!d.open) d.showModal(); d.focus();
+  d.onclick = e => {
+    if(e.target === d) return d.close();
+    const b = e.target.closest("button"); if(!b) return;
+    if("x" in b.dataset) d.close(); else if(b.dataset.go){ step(+b.dataset.go); d.focus(); } else act(+b.dataset.act);
+  };
+  d.onkeydown = e => {
+    if(e.key === "ArrowRight" || e.key === "ArrowLeft"){ e.preventDefault(); step(e.key === "ArrowRight" ? 1 : -1); d.focus(); }
+    else if(e.key === "Enter" && !e.target.closest("button")){ e.preventDefault(); act(0); }
+  };
+  d.onclose = () => { const p = pages[i]; d.innerHTML = ""; if(onClose) onClose(p); };
+}
+const pageName = (name, n, all) => all > 1 ? `${name} · ${n + 1}번째 장` : name;
+/* 고르기 화면의 카드. 닫으면 마지막에 본 카드가 보이게 옮겨 둔다 */
+function zoomLayouts(lays, id, on, toggle){
+  const pages = lays.flatMap(l => l.slides.map((s, n) => ({s: withLogo(s), d: DOC, name: pageName(l.name, n, l.slides.length), sub: l.by, key: l.id})));
+  zoom(pages, pages.findIndex(p => p.key === id), p => on.has(p.key) ? [{t: "선택 해제", fn: () => toggle(p.key)}]
+    : [{t: "선택하기", fn: () => toggle(p.key)}, ...(on.size ? [{t: "+ 추가", fn: () => toggle(p.key, true)}] : [])],
+    p => { const c = $(`.cards [data-z="${p.key}"]`); if(c) c.closest(".card").scrollIntoView({block: "nearest"}); });
+}
+const docPages = d => d.slides.map((s, n) => ({s, d, key: n, name: (d.sections.find(x => x.key === s.section) || {}).name || d.name, sub: s.name}));
+/* 지금 만들고 있는 템플릿을 처음부터 끝까지 */
+const zoomMine = at => zoom(docPages(DOC), at, p => [{t: "편집", fn: () => { CUR = p.key; go("edit"); }}]);
+
 /* 카드에도 로고가 놓일 자리를 보여 준다 */
 function withLogo(s){
-  const ar = LOGO_AR.light || LOGO_AR.dark; if(!DOC.logo.on || !ar || DOC.logo.scope === "first") return s;
-  const b = logoSpot(s, ar); return b ? {...s, els: [...s.els, {t: "logo", ...b}]} : s;
+  const ar = LOGO_AR.light || LOGO_AR.dark; if(!ar || DOC.logo.scope === "first") return s;
+  const b = DOC.logo.on && logoSpot(s, ar), m = DOC.logo.mark;
+  return {...s, els: [...(m ? [markEl(ar)] : []), ...s.els, ...(b ? [{t: "logo", ...b}] : [])]};
 }
 function customBg(bg){
   const v = i => parseInt(bg.slice(i, i + 2), 16), dark = CS.lum(bg) < 128;
@@ -304,10 +368,12 @@ async function importPpt(file, key){
     : r.slides.filter(s => s.section !== "visit" || s === last).filter(s => s.els.length).map(s => s.no));
   const kept = {}; for(const s of r.slides) for(const t of s.texts) kept[t.id] = t.keep;
   const d = $("#dlg"), secs = key ? null : DOC.sections;
+  const pic = s => CS.svg(look(s), {size: r.size || SIZE[r.ratio], pal: palOf(s), label: src.label, logos: {}});
+  const flip = n => { picked.has(n) ? picked.delete(n) : picked.add(n); draw(); };
   const draw = () => {
     const [W, H] = r.size || SIZE[r.ratio], top = ($(".igrid", d) || {}).scrollTop || 0;
     const texts = r.slides.filter(s => picked.has(s.no)).flatMap(s => s.texts);
-    d.innerHTML = `<div class="dl"><h3>${esc(file.name)}</h3><div class="b imp"><div class="igrid" style="--ar:${W}/${H}">${r.slides.map(s => `<div class="card ${picked.has(s.no) ? "on" : ""}" data-no="${s.no}"><span class="th">${CS.svg(look(s), {size: [W, H], pal: palOf(s), label: src.label, logos: {}})}</span><i class="ck" style="font-style:normal">✓</i>
+    d.innerHTML = `<div class="dl"><h3>${esc(file.name)}</h3><div class="b imp"><div class="igrid" style="--ar:${W}/${H}">${r.slides.map(s => `<div class="card ${picked.has(s.no) ? "on" : ""}"><button class="th" data-z="${s.no}" aria-label="${s.no}번 장 크게 보기" style="width:100%">${pic(s)}</button><button class="ck" data-no="${s.no}" aria-pressed="${picked.has(s.no)}" aria-label="${s.no}번 장 넣기" title="넣기">✓</button>
       <div class="nm">${s.no}<span>${secs ? `<select data-s="${s.no}">${secs.map(x => `<option value="${esc(x.key)}" ${x.key === s.section ? "selected" : ""}>${esc(x.name)}</option>`).join("")}</select>` : ""}</span></div></div>`).join("")}</div>
       <div class="keep"><h4 style="margin:0 0 6px">남길 글</h4>${texts.length ? texts.map(t => `<label><input type="checkbox" data-t="${esc(t.id)}" ${kept[t.id] ? "checked" : ""}><span>${esc(t.text)}</span></label>`).join("") : `<p style="color:var(--ink3)">없음</p>`}</div></div>
       <div class="e"><span class="l">사진은 저장하지 않음${Object.entries(r.skipped).map(([k, n]) => ` · ${esc(k)} ${n}`).join("")}</span><button class="btn" data-x>취소</button><button class="btn p" data-ok ${picked.size ? "" : "disabled"}>${picked.size}장 넣기</button></div></div>`;
@@ -317,8 +383,10 @@ async function importPpt(file, key){
   d.onclick = e => {
     if(e.target.closest("[data-x]")) return d.close();
     if(e.target.closest("[data-ok]")){ d.close(); return adopt(r, src, key, picked, kept); }
-    const c = e.target.closest("[data-no]");
-    if(c && !e.target.closest("select")){ const n = +c.dataset.no; picked.has(n) ? picked.delete(n) : picked.add(n); draw(); }
+    const c = e.target.closest("[data-no]"), z = e.target.closest("[data-z]");
+    if(c) flip(+c.dataset.no);
+    else if(z) zoom(r.slides.map(s => ({svg: pic(s), size: r.size || SIZE[r.ratio], key: s.no, name: `${s.no}번 장`})), r.slides.findIndex(s => s.no === +z.dataset.z),
+      p => [{t: picked.has(p.key) ? "빼기" : "넣기", fn: () => flip(p.key)}]);
   };
   d.onchange = e => {
     if(e.target.dataset.t) kept[e.target.dataset.t] = e.target.checked;
@@ -376,7 +444,7 @@ function resetSlide(){
   const s = cur(), l = s.layout && layoutsOf(s.section).find(x => x.id === s.layout);
   if(!l) return toast("처음 모양 없음");
   const n = ofSec(s.section).filter(x => x.layout === s.layout).indexOf(s);
-  s.els = clone((l.slides[n] || l.slides[0]).els).map(e => ({...e, id: nid()})); delete s.nologo; delete s.bg; SEL.clear(); placeLogos(); commit(); render();
+  s.els = clone((l.slides[n] || l.slides[0]).els).map(e => ({...e, id: nid()})); delete s.nologo; delete s.nomark; delete s.bg; SEL.clear(); placeLogos(); commit(); render();
 }
 
 /* ── 내 템플릿 ── */
@@ -394,26 +462,34 @@ function drawList(v){
   const keepDoc = DOC;
   const pres = PRESETS.map(([n, r, p, m]) => { const d = clone(newDoc(r, p, clone(m))); return {...d, name: n}; });
   DOC = keepDoc;
+  let BI = "";
   const vis = d => d.slides.find(s => s.use === "visit") || d.slides[0];
   const box = (d, attr) => `<button class="th" ${attr} style="--ar:4/3;width:100%">${svg(vis(d), d)}</button>`;
   v.innerHTML = `<div class="list"><div class="in2"><h1>내 템플릿</h1><div class="lcards">${LIST.map(t => {
     const d = t.builtin ? null : TDOC[t.id + "@" + t.rev];
-    const th = t.builtin ? `<span class="th" style="--ar:4/3;width:100%">${svg(clone(layoutsOf("visit", "4:3").find(l => l.id === "v3").slides[0]), {ratio: "4:3", theme: "black", colors: {}, label: {date: "yy.mm.dd", visit: "letter"}}).replace("#L", "(재진 L)")}</span>`
-      : d ? box(d, `data-ed="${t.id}"`) : `<button class="th" data-ed="${t.id}" style="--ar:4/3;width:100%"></button>`;
+    const th = t.builtin ? `<button class="th" data-bi aria-label="크게 보기" style="--ar:4/3;width:100%">${BI = svg(clone(layoutsOf("visit", "4:3").find(l => l.id === "v3").slides[0]), {ratio: "4:3", theme: "black", colors: {}, label: {date: "yy.mm.dd", visit: "letter"}}).replace("#L", "(재진 L)")}</button>`
+      : d ? box(d, `data-zt="${t.id}" aria-label="크게 보기"`) : `<button class="th" style="--ar:4/3;width:100%"></button>`;
     return card(th, t.name, `${t.default ? `<b class="badge">기본</b>` : ""}<span>${t.ratio} · ${t.pages}장</span>`,
       (t.default ? "" : `<button class="lk" data-df="${t.id}">기본으로</button>`) + (t.builtin ? "" : `<button class="lk" data-ed="${t.id}">편집</button><button class="lk" data-cp="${t.id}">복제</button><button class="lk" data-ex="${t.id}">내보내기</button>${ONLINE_ON ? `<button class="lk" data-sh="${t.id}">공유</button>` : ""}<button class="rd" data-rm="${t.id}">삭제</button>`));
-  }).join("")}</div><div id="online"></div><h2>기본 템플릿</h2><div class="lcards">${pres.map((d, i) => card(box(d, `data-pr="${i}"`), d.name, `<span>${d.ratio} · ${d.slides.length}장</span>`, "")).join("")}</div></div></div>`;
+  }).join("")}</div><div id="online"></div><h2>기본 템플릿</h2><div class="lcards">${pres.map((d, i) => card(box(d, `data-zp="${i}" aria-label="크게 보기"`), d.name, `<span>${d.ratio} · ${d.slides.length}장</span>`, `<button class="lk" data-pr="${i}">선택</button>`)).join("")}</div></div></div>`;
   const need = LIST.filter(t => !t.builtin && !TDOC[t.id + "@" + t.rev]);
   if(need.length) Promise.all(need.map(async t => { TDOC[t.id + "@" + t.rev] = norm((await api(`/api/templates/${t.id}`)).doc); })).then(() => VIEW === "list" && drawList(v)).catch(e => toast(e.message, true));
   const doc = id => { const t = LIST.find(x => x.id === id); return clone(TDOC[id + "@" + t.rev]); };
   v.onclick = async e => {
     const b = e.target.closest("button"); if(!b) return; const d = b.dataset;
-    if(d.pr){ if(await leave()){ open(pres[+d.pr], true); go("build"); } }
-    else if(d.ed){ if(DOC.id !== d.ed && !await leave()) return; if(DOC.id !== d.ed || !DIRTY) open(norm(doc(d.ed))); go("build"); }
+    const start = async i => { if(await leave()){ open(pres[i], true); go("build"); } };
+    const edit = async (id, at) => { if(DOC.id !== id && !await leave()) return; if(DOC.id !== id || !DIRTY) open(norm(doc(id))); if(at === undefined) return go("build"); CUR = Math.min(at, DOC.slides.length - 1); go("edit"); };
+    const front = x => Math.max(0, x.slides.indexOf(vis(x)));
+    if(d.pr) start(+d.pr);
+    else if(d.zp){ const x = pres[+d.zp]; zoom(docPages(x), front(x), () => [{t: "선택하기", fn: () => start(+d.zp)}]); }
+    else if(d.zt){ const x = norm(doc(d.zt)); zoom(docPages(x), front(x), p => [{t: "편집", fn: () => edit(d.zt, p.key)}]); }
+    else if("bi" in d) zoom([{svg: BI, size: SIZE["4:3"], name: LIST.find(t => t.builtin).name}], 0);
+    else if(d.ed) edit(d.ed);
     else if(d.cp){ if(await leave()){ const c = norm(doc(d.cp)); c.id = ""; c.name = (c.name + " 복사본").slice(0, 60); open(c, true); go("build"); } }
     else if(d.ex) exportDoc(doc(d.ex));
     else if(d.sh) shareDoc(d.sh, doc(d.sh));
-    else if(d.on) busy(async () => { const r = await api(`/api/hub/online/${encodeURIComponent(d.on)}`); if(await leave()) adoptDoc(r.doc); });
+    else if(d.on) busy(async () => { const x = norm((await api(`/api/hub/online/${encodeURIComponent(d.on)}`)).doc);
+      zoom(docPages(x), front(x), () => [{t: "가져오기", fn: async () => { if(await leave()) adoptDoc(x); }}]); });
     else if(d.df) busy(async () => { LIST = (await api(`/api/templates/${d.df}/default`, {method: "POST"})).templates; render(); });
     else if(d.rm){ const t = LIST.find(x => x.id === d.rm); if(await ask(`'${t.name}' 삭제`, `<p style="margin:0">이 템플릿으로 만든 환자 PPT는 그대로 이어 쓸 수 있습니다.</p>`, "삭제"))
       busy(async () => { LIST = (await api(`/api/templates/${d.rm}`, {method: "DELETE"})).templates; if(DOC.id === d.rm) DOC.id = ""; render(); }); }
@@ -441,7 +517,7 @@ async function shareDoc(id, d){
 function norm(d){
   const ratio = d.ratio || "16:9";
   return {format: 1, id: "", theme: "white", colors: {}, slides: [], ...d, ratio, label: {date: "yyyy.mm.dd", visit: "num", ...d.label},
-    logo: {on: false, size: "m", pos: "auto", scope: "all", ...d.logo},
+    logo: {on: false, size: "m", pos: "auto", scope: "all", mark: 0, ...d.logo},
     sections: (d.sections && d.sections.length ? d.sections : LAY[ratio].sections).map(({key, name, use = "first", required}) => ({key, name, use, required: !!required})),
     slides: (d.slides || []).map(s => ({section: "", name: "", by: "", layout: "", use: "first", ...s, els: (s.els || []).map(e => ({...e, id: e.id || nid()}))}))};
 }

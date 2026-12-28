@@ -232,12 +232,14 @@ def read(data: bytes, classifier, filename: str = "") -> dict:
     ratio = next((r for r, (w, h) in SLIDE_CM.items() if abs(W / H - w / h) < .01), None)
     k = SLIDE_CM[ratio][0] / W if ratio else 1.0     # 같은 비율이면 표준 크기로 맞춘다
     slides = list(prs.slides)
-    # 여러 장에 되풀이되는 그림은 로고나 장식이다 — 환자 사진은 장마다 다르다
+    # 여러 장에 되풀이되는 그림은 로고나 장식이다. 구내 · 얼굴 사진은 되풀이돼도 사진이다
+    # (초진 사진을 비교하려고 다시 넣는 병원이 있다)
     seen = Counter()
     for s in slides:
         seen.update({_image(sh)[0] for sh, *_ in _walk(s.shapes) if sh.shape_type == _PIC or hasattr(sh, "image")})
     hints = {w for w in re.split(r"[^0-9A-Za-z가-힣]+", filename.rsplit(".", 1)[0]) if len(w) > 1}
     skipped = Counter()
+    tags: dict[str, str] = {}
     label: dict[str, str] = {}
     out = []
     for no, s in enumerate(slides, start=1):
@@ -251,10 +253,12 @@ def read(data: bytes, classifier, filename: str = "") -> dict:
                 sha, im = _image(sh)
                 if im is None:
                     skipped["읽지 못한 그림"] += 1
-                elif seen[sha] > 1:
+                    continue
+                tag = _own_tag(sh.name) or (tags.get(sha) if seen[sha] > 1 else None) or _photo_label(sh, im, classifier)
+                tags[sha] = tag
+                if seen[sha] > 1 and tag != "face" and not tag.startswith(("io.", "face.", "first.")):
                     skipped["로고 · 장식 그림"] += 1
                 else:
-                    tag = _own_tag(sh.name) or _photo_label(sh, im, classifier)
                     el = {**box, "t": "photo", "tag": tag, **({"fit": "whole"} if tag.startswith("x.") else {})}
                     els.append(el)
                     if tag == "face":

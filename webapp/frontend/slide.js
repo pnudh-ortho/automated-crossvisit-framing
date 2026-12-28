@@ -99,9 +99,9 @@ const CrocsSlide = (() => {
     }
     if(e.t === "logo"){
       const dark = lum(o.bg) < 128, L = o.logos || {};
-      const src = (dark ? L.dark || L.light : L.light || L.dark);
+      const src = e.mark ? L[dark ? "mark_dark" : "mark_light"] : dark ? L.dark || L.light : L.light || L.dark;
       if(!src) return "";
-      const back = e.fill ? color(e.fill, pal) : dark && !L.dark ? "#FFFFFF" : !dark && !L.light ? "#1B1F24" : "";
+      const back = e.fill ? color(e.fill, pal) : e.mark ? "" : dark && !L.dark ? "#FFFFFF" : !dark && !L.light ? "#1B1F24" : "";
       const p = back ? Math.min(e.w, e.h) * .12 : 0;
       return (back ? `<rect ${box} rx="${n(Math.min(e.w, e.h) * .12)}" fill="${back}"/>` : "") +
         `<image x="${n(e.x + p)}" y="${n(e.y + p)}" width="${n(Math.max(.01, e.w - p * 2))}" height="${n(Math.max(.01, e.h - p * 2))}" ` +

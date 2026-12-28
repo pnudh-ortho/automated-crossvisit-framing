@@ -46,7 +46,7 @@ def _doc(picks, ratio="16:9", use=None, **more):
         for k in picks.get(sec["key"], "").split():
             lay = next(x for x in sec["layouts"] if x["id"] == k)
             slides += [{"section": sec["key"], "name": lay["name"], "layout": k, "use": (use or {}).get(k, sec["use"]),
-                        "els": s["els"]} for s in lay["slides"]]
+                        "els": [dict(e) for e in s["els"]]} for s in lay["slides"]]
     return {"name": "시험", "ratio": ratio, "slides": slides, **more}
 
 
@@ -223,11 +223,12 @@ def _their_deck():
 
 
 def test_올린_PPT_에서_칸과_표기만_가져온다():
-    tags = iter(["IO_RIGHT", "IO_FRONT", "IO_LEFT", "IO_UPPER", "IO_LOWER"] * 2)
+    tags = iter(["OTHERS"] + ["IO_RIGHT", "IO_FRONT", "IO_LEFT", "IO_UPPER", "IO_LOWER"] * 2)
 
     class Fake:
         def predict(self, im, filename=None):
             return Prediction(next(tags), 1.0, {})
+    # 맨 앞의 하나는 되풀이되는 로고
     got = I.read(_their_deck(), Fake())
     s = got["slides"][1]
     photos = [e for e in s["els"] if e["t"] == "photo"]
@@ -534,3 +535,71 @@ def test_비교_칸의_초진_사진을_검수_화면에도_보인다(patient):
     got = client.get(f"/api/recall/{r2['session_id']}/{cell}")
     assert got.status_code == 200 and got.content[:2] == b"\xff\xd8"
     assert client.get(f"/api/recall/{r2['session_id']}/none").status_code == 404
+
+
+def test_여러_장에_다시_쓴_환자_사진은_로고로_보지_않는다():
+    """초진 사진을 비교하려고 다음 장에 또 넣은 PPT 에서 칸이 사라졌다."""
+    prs = Presentation()
+    prs.slide_width, prs.slide_height = Cm(33.867), Cm(19.05)
+    pic = _jpg(700)
+    for _n in range(2):
+        s = prs.slides.add_slide(prs.slide_layouts[6])
+        s.shapes.add_picture(io.BytesIO(pic), Cm(1), Cm(3), Cm(8), Cm(6))
+    b = io.BytesIO()
+    prs.save(b)
+
+    class Fake:
+        def predict(self, im, filename=None):
+            return Prediction("IO_FRONT", 1.0, {})
+    got = I.read(b.getvalue(), Fake())
+    assert [[e["tag"] for e in s["els"]] for s in got["slides"]] == [["io.front"], ["io.front"]]
+    assert not got["skipped"].get("로고 · 장식 그림")
+
+
+# ── 배치 · 워터마크 ───────────────────────────────────────────────────────────
+def test_기본_배치는_얼굴과_구내_사진을_자르지_않는다():
+    """'3컷 + 정보' 의 얼굴 칸이 가로로 넓어 정수리와 턱이 잘렸다."""
+    for ratio in ("16:9", "4:3"):
+        for sec in client.get("/api/hub/layouts", params={"ratio": ratio}).json()["sections"]:
+            for lay in sec["layouts"]:
+                for e in (e for s in lay["slides"] for e in s["els"] if e["t"] == "photo"):
+                    want = .75 if e["tag"].startswith("face.") else 4 / 3 if "io." in e["tag"] else None
+                    assert want is None or e["w"] / e["h"] == pytest.approx(want, abs=.03), (ratio, lay["name"], e["tag"])
+
+
+def _solid_logo(bg=(240, 240, 238), ink=(20, 20, 20)):
+    im = Image.new("RGB", (400, 200), bg)
+    im.paste(ink, (60, 60, 340, 140))
+    b = io.BytesIO()
+    im.save(b, "PNG")
+    return b.getvalue()
+
+
+def test_워터마크는_맨_뒤에_연하게_들어가고_배경은_투명하다():
+    client.post("/api/brand/light", files={"file": ("l.png", _solid_logo(), "image/png")})
+    doc = _doc({"visit": "v1"}, theme="navy")
+    doc["slides"][0]["els"].insert(0, {"t": "logo", "mark": True, "op": 12, "x": 10, "y": 5, "w": 12, "h": 6})
+    tid = _save(doc)["id"]
+    slide = Presentation(H.home() / tid / "v1" / "deck.pptx").slides[0]
+    pic = slide.shapes[0]
+    assert pic.name.startswith("logo ") and 'amt="12000"' in pic._element.xml
+    im = Image.open(io.BytesIO(pic.image.blob)).convert("RGBA")
+    assert im.getpixel((im.width // 2, im.height // 2))[:3] == (255, 255, 255), "어두운 배경에서는 검은 로고를 흰색으로"
+    assert not any("바탕" in s.name for s in slide.shapes)
+
+
+def test_로고_배경을_지웠다가_되돌린다():
+    im = Image.new("RGB", (400, 200), (240, 240, 238))
+    im.paste((20, 20, 20), (0, 90, 400, 110))
+    im.paste((20, 20, 20), (190, 0, 210, 200))
+    b = io.BytesIO()
+    im.save(b, "PNG")
+    r = client.post("/api/brand/light", files={"file": ("l.png", b.getvalue(), "image/png")}).json()
+    assert r["paper"] == ["light"] and r["cut"] == []
+    before = client.get("/api/brand/light.png").content
+    r = client.post("/api/brand/light/cut").json()
+    got = Image.open(io.BytesIO(client.get("/api/brand/light.png").content))
+    assert r["paper"] == [] and r["cut"] == ["light"]
+    assert got.getpixel((5, 5))[3] == 0 and got.getpixel((200, 100)) == (20, 20, 20, 255)
+    assert client.post("/api/brand/light/cut").json()["cut"] == [] and client.get("/api/brand/light.png").content == before
+    assert client.post("/api/brand/dark/cut").status_code == 404

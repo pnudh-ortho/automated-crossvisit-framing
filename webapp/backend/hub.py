@@ -22,10 +22,12 @@ import threading
 import time
 import urllib.request
 import uuid
+from functools import lru_cache
 from pathlib import Path
 
 from fastapi import APIRouter, Body, File, HTTPException, UploadFile
 from fastapi.responses import FileResponse, HTMLResponse, Response
+import numpy as np
 from PIL import Image, ImageChops
 from pydantic import BaseModel, ValidationError
 
@@ -97,6 +99,59 @@ def logos() -> dict[str, Path]:
     return {k: p for k in ("light", "dark") if (p := home() / "_brand" / f"{k}.png").exists()}
 
 
+def _paper(im: Image.Image) -> tuple[int, int, int] | None:
+    """투명하지 않은 로고의 배경색. 가장자리가 고르게 밝을 때만 배경으로 본다."""
+    a = np.asarray(im.convert("RGBA")).astype(int)
+    edge = np.concatenate([a[0], a[-1], a[:, 0], a[:, -1]])
+    bg = np.median(edge[:, :3], axis=0)
+    ok = edge[:, 3].min() > 250 and bg.min() > 200 and (np.abs(edge[:, :3] - bg).max(axis=1) < 16).mean() > .6
+    return tuple(int(v) for v in bg) if ok else None
+
+
+def _cut(im: Image.Image) -> Image.Image:
+    """밝은 배경을 투명하게. 배경에서 먼 만큼 진하게 하고 섞인 배경색을 덜어 낸다 — 테두리가 남지 않는다."""
+    bg = _paper(im)
+    a = np.asarray(im.convert("RGBA")).astype(float)
+    if bg is None:
+        return Image.fromarray(a.astype("uint8"))
+    far = np.abs(a[..., :3] - bg).max(axis=2)
+    alpha = np.clip((far - 14) / 70, 0, 1)
+    k = np.maximum(alpha, 1e-3)[..., None]
+    rgb = np.clip((a[..., :3] - (1 - k) * bg) / k, 0, 255)
+    return Image.fromarray(np.dstack([rgb, alpha * 255]).round().astype("uint8"))
+
+
+@lru_cache(maxsize=8)
+def _has_paper(p: Path, _at: int) -> bool:
+    with Image.open(p) as im:
+        return _paper(im) is not None
+
+
+def art_logos() -> dict[str, Path]:
+    """로고와 워터마크 그림. 워터마크는 배경을 빼고, 바탕과 밝기가 비슷하면 흰색 · 검정 한 색으로 만든다."""
+    have = logos()
+    out = dict(have)
+    for k, other in (("light", "dark"), ("dark", "light")) if have else ():
+        src = have.get(k) or have[other]
+        dst = home() / "_brand" / f"mark_{k}_{src.stem}_{src.stat().st_mtime_ns}.png"
+        if not dst.exists():
+            with Image.open(src) as im:
+                a = np.asarray(_cut(im)).copy()
+            w = a[..., 3].astype(float)
+            lum = float((a[..., :3] @ (.299, .587, .114) * w).sum() / max(w.sum(), 1))
+            if k == "dark" and lum < 120:
+                a[..., :3] = 255
+            elif k == "light" and lum > 190:
+                a[..., :3] = (27, 31, 36)
+            buf = io.BytesIO()
+            Image.fromarray(a).save(buf, "PNG", optimize=True)
+            for old in (home() / "_brand").glob(f"mark_{k}_*.png"):
+                old.unlink(missing_ok=True)
+            _write(dst, buf.getvalue())
+        out[f"mark_{k}"] = dst
+    return out
+
+
 def load(tid: str | None, rev: int | None = None) -> DT.DeckTemplate:
     """템플릿 하나. 못 읽으면 우리 기본 양식 — 환자 작업을 막지 않는다."""
     if not tid or tid == BUILTIN:
@@ -154,7 +209,7 @@ def _parse(raw: dict) -> B.Doc:
 
 def _build(doc: B.Doc, out: Path, rev: int) -> None:
     try:
-        DT.DeckTemplate(B.build(doc, out, logos(), rev), M.cfg.slot_by_class, M.cfg.ppt.info_box_name)
+        DT.DeckTemplate(B.build(doc, out, art_logos(), rev), M.cfg.slot_by_class, M.cfg.ppt.info_box_name)
     except DT.TemplateError as e:
         raise HTTPException(400, str(e)) from e
 
@@ -238,8 +293,10 @@ def hub_layouts(ratio: str = "16:9"):
 
 @router.get("/api/templates")
 def templates_list():
-    return {"templates": listing(), "default": default_id(), "online": bool(hub_url()), "logos": sorted(logos()),
-            "logo_at": {k: int(p.stat().st_mtime) for k, p in logos().items()}}
+    return {"templates": listing(), "default": default_id(), "online": bool(hub_url()), "logos": sorted(art := art_logos()),
+            "logo_at": {k: int(p.stat().st_mtime) for k, p in art.items()},
+            "paper": [k for k, p in logos().items() if _has_paper(p, p.stat().st_mtime_ns)],
+            "cut": [k for k in logos() if (home() / "_brand" / f"{k}.orig.png").exists()]}
 
 
 @router.get("/api/templates/{tid}")
@@ -320,7 +377,7 @@ def _rebuild_all() -> None:
         try:
             d = B.Doc(**json.loads(p.read_text(encoding="utf-8")))
             tmp = Path(tempfile.mkdtemp(prefix=".re", dir=p.parent.parent))
-            B.build(d, tmp, logos(), int(p.parent.name[1:]))
+            B.build(d, tmp, art_logos(), int(p.parent.name[1:]))
             for f in ("deck.pptx", "deck.template.json"):
                 os.replace(tmp / f, p.parent / f)
             shutil.rmtree(tmp, ignore_errors=True)
@@ -349,6 +406,7 @@ async def brand_set(kind: str, file: UploadFile = File(...)):
     im.save(buf, "PNG", optimize=True)
     with _LOCK:
         _write(home() / "_brand" / f"{kind}.png", buf.getvalue())
+        (home() / "_brand" / f"{kind}.orig.png").unlink(missing_ok=True)
         _rebuild_all()
     return {**templates_list(), "size": list(im.size), "small": small}
 
@@ -358,14 +416,36 @@ def brand_delete(kind: str):
     if kind not in ("light", "dark"):
         raise HTTPException(404, "light 또는 dark")
     with _LOCK:
-        (home() / "_brand" / f"{kind}.png").unlink(missing_ok=True)
+        for name in (f"{kind}.png", f"{kind}.orig.png"):
+            (home() / "_brand" / name).unlink(missing_ok=True)
+        _rebuild_all()
+    return templates_list()
+
+
+@router.post("/api/brand/{kind}/cut")
+def brand_cut(kind: str):
+    """로고 배경을 지운다. 이미 지웠으면 처음 그림으로 되돌린다."""
+    p = logos().get(kind)
+    if p is None:
+        raise HTTPException(404, "로고가 없습니다")
+    orig = p.with_name(f"{kind}.orig.png")
+    with _LOCK:
+        if orig.exists():
+            os.replace(orig, p)
+            os.utime(p)
+        else:
+            old = p.read_bytes()
+            buf = io.BytesIO()
+            _cut(Image.open(io.BytesIO(old))).save(buf, "PNG", optimize=True)
+            _write(orig, old)
+            _write(p, buf.getvalue())
         _rebuild_all()
     return templates_list()
 
 
 @router.get("/api/brand/{kind}.png")
 def brand_get(kind: str):
-    p = logos().get(kind)
+    p = art_logos().get(kind)
     if p is None:
         raise HTTPException(404, "로고가 없습니다")
     return FileResponse(p, headers=M.NO_CACHE)

@@ -113,6 +113,9 @@ WHO = [("이름", "{name}"), ("차트번호", "{ortho_id}")]
 # ── 장 ────────────────────────────────────────────────────────────────────────
 def _info(W, M):
     in_w = W - M * 2
+    fi = min(93, W * .35)
+    f3 = min((in_w - 12) / 3, 81)
+    col = (in_w - 12) / 2
     return {
         "i1": [T("Case Presentation", M, 36, 15, True, 200),
                *FORM(M, 70, [("Hospital No.", "{hospital_id}"), ("Case No.", "{ortho_id}"),
@@ -122,17 +125,17 @@ def _info(W, M):
         "i2": [T("환자 정보", M, 32, 12, True), TABLE(M, 44, in_w, [
             ["항목", "내용"], ["이름", "{name}"], ["차트번호", "{ortho_id}"], ["초진일", DATE],
             ["담당의", ""], ["주소", "{cc}"]], 20)],
-        "i3": [F("f", M, 28, W * .3, 124),
-               *FORM(M + W * .3 + 16, 52, [*WHO, ("나이 · 성별", "{age} {sex}"), ("주소", "{cc}")],
-                     W * .7 - M * 2 - 16, 26)],
+        "i3": [F("f", M, (H - fi * 4 / 3) / 2, fi),
+               *FORM(M + fi + 16, 52, [*WHO, ("나이 · 성별", "{age} {sex}"), ("주소", "{cc}")],
+                     in_w - fi - 16, 26)],
         "i4": [R(0, 0, W * .34, H), T("초진", 14, 34, 14, True, 60), T(DATE, 14, 50, 8, w=70),
                *FORM(W * .34 + 16, 50, [*WHO, ("진단", ""), ("계획", "")], W * .66 - 32, 26)],
         "i6": [T("Problem List", M, 30, 11, True, W / 2 - M), LN(W / 2, 22, 0, h=136),
                T("Treatment Plan", W / 2 + 12, 30, 11, True, W / 2 - M),
                *[e for i in range(5) for x in (M, W / 2 + 12) for e in (
                    T(f"{i + 1}.", x, 50 + i * 22, 8, w=10), LN(x + 12, 53 + i * 22, W / 2 - M - 22))]],
-        "i7": [*[F(k, M + i * in_w / 3, 14, in_w / 3 - 4, 72) for i, k in enumerate("fqp")],
-               *FORM(M, 108, [*WHO, ("주소", "{cc}")], in_w)],
+        "i7": [*[F(k, M + i * (in_w - f3) / 2, 126 - f3 * 4 / 3, f3) for i, k in enumerate("fqp")],
+               *FORM(M, 144, WHO, col, 20, 42), *FORM(M + col + 12, 144, [("주소", "{cc}"), ("진단", "")], col, 20, 34)],
         "i9": [R(0, 0, W, 40), T("{name}   ·   {ortho_id}", M, 25, 9, True, W * .6),
                *[e for i, k in enumerate(["주소", "진단", "치료 계획", "예상 기간"]) for e in (
                    MEMO(M + (i % 2) * (in_w + 8) / 2, 52 + (i > 1) * 60, (in_w - 8) / 2, 52),
@@ -149,44 +152,53 @@ def _face(W, M):
     b = (in_w - 12) / 4
     big = 84 if W < 300 else 112
     s = (in_w - big - 16) / 3
+    y3 = (H - big * 4 / 3) / 2
+    ten = min(152, (W - 16) / 1.5 - 4)              # 4+1컷: 큰 칸의 높이
+    sm = (ten - 4) / 2
+    x10, y10 = (W - ten * 1.5 - 6) / 2, (H - ten) / 2
+    nine = 114 if W >= 300 else 90                  # 얼굴 + 정면: 얼굴 칸의 폭
+    x9, w9, y9 = M + nine + 6, in_w - nine - 6, (H - nine * 4 / 3) / 2
     pair = [("f", 0), ("p", 1)]
     return {
         "f1": [F(k, M + i * (a + 5), (H - a * 4 / 3) / 2, a) for i, k in enumerate("fqp")],
-        "f2": [F(k, W / 2 - 112 + i * 114, 14, 110, 152) for i, k in enumerate("fs")],
+        "f2": [F(k, W / 2 - 116 + i * 118, 14, 114) for i, k in enumerate("fs")],
         "f6": [F("f", W / 2 - 62, 7, 124, 166)],
         "f5": [e for i, (k, n) in enumerate([("f", "정면"), ("s", "미소"), ("q", "45도"), ("p", "측면")]) for e in (
             F(k, M + i * (b + 4), 40, b), T(n, M + i * (b + 4), 53 + b * 4 / 3, 7.5, w=b))],
-        "f4": [F(k, W / 2 - 98 + (i % 3) * 66, 9 + (i > 2) * 82, 64, 80)
+        "f4": [F(k, W / 2 - 93 + (i % 3) * 63, 8 + (i > 2) * 83, 60.75)
                for i, k in enumerate(["f", "q", "p", "s", "q2", "p2"])],
-        "f7": [P(f"face.{i + 1}", W / 2 - 70 + (i % 3) * 47, 6 + (i // 3) * 57, 45, 55) for i in range(9)],
-        "f3": [F("f", M, 16, big, 148), T("초진", M + big + 8, 42, 12, True, 60),
+        "f7": [P(f"face.{i + 1}", W / 2 - 64 + (i % 3) * 43.25, 6 + (i // 3) * 57, 41.25, 55) for i in range(9)],
+        "f3": [F("f", M, y3, big), T("초진", M + big + 8, y3 + 26, 12, True, 60),
                *[e for i, (k, n) in enumerate([("s", "미소"), ("q", "45도"), ("p", "측면")]) for e in (
-                   F(k, M + big + 8 + i * (s + 4), 62, s),
-                   T(n, M + big + 8 + i * (s + 4), 73 + s * 4 / 3, 7, w=s))]],
-        "f10": [*[F(k, M + (i % 2) * 46, 14 + (i // 2) * 78, 43, 74) for i, k in enumerate(["s", "q", "p", "p2"])],
-                F("f", M + 96, 14, min(108, W - M * 2 - 96), 152),
-                *([] if W < 300 else [MEMO(M + 210, 14, in_w - 210, 144)])],
-        "f8": [*[F(k, W / 2 - 112 + i * 114, 14, 110, 152) for k, i in pair],
-               *[LN(W / 2 - 114, 14 + 152 * y, 228, "accent") for y in (.42, .6, .8)],
-               LN(W / 2 - 57, 10, 0, "accent", h=160)],
-        "f9": [F("f", M, 14, in_w * .4, 152), P("io.front", M + in_w * .4 + 6, 14, in_w * .6 - 6, 88),
-               MEMO(M + in_w * .4 + 6, 108, in_w * .6 - 6, 52)],
+                   F(k, M + big + 8 + i * (s + 4), y3 + 46, s),
+                   T(n, M + big + 8 + i * (s + 4), y3 + 57 + s * 4 / 3, 7, w=s))]],
+        "f10": [*[F(k, x10 + (i % 2) * (sm * .75 + 4), y10 + (i // 2) * (sm + 4), sm * .75) for i, k in enumerate(["s", "q", "p", "p2"])],
+                F("f", x10 + sm * 1.5 + 9, y10, ten * .75)],
+        "f8": [*[F(k, W / 2 - 116 + i * 118, 14, 114) for k, i in pair],
+               *[LN(W / 2 - 118, 14 + 152 * y, 236, "accent") for y in (.42, .6, .8)],
+               LN(W / 2 - 59, 10, 0, "accent", h=160)],
+        "f9": [F("f", M, y9, nine), P("io.front", x9, y9, w9),
+               MEMO(x9, y9 + w9 * .75 + 6, w9, nine * 4 / 3 - w9 * .75 - 6)],
     }, [("f1", "3컷"), ("f2", "2컷"), ("f6", "1컷"), ("f5", "4컷"), ("f4", "6컷"), ("f7", "9컷"),
         ("f3", "1+3컷"), ("f10", "4+1컷"), ("f8", "2컷 + 기준선"), ("f9", "얼굴 + 정면")]
 
 
 def _corners(W):
     w = 70 if W < 300 else 92
-    c = w * 1.36
+    c = min(w * 1.36, W - w * 2 - 11)
     return [P("io.right", 4, 4, w), P("io.left", W - w - 4, 4, w), P("io.upper", 4, H - 4 - w * .75, w),
             P("io.lower", W - w - 4, H - 4 - w * .75, w), P("io.front", (W - c) / 2, (H - c * .75) / 2, c)]
 
 
 def _big_front(W, y=12):
-    s = W * .235
-    h2 = (H - 12 - y - 3) / 2
-    return [P("io.front", 10, y, W * .47, H - 12 - y), *ROW(["io.right", "io.left"], 14 + W * .47, y, s - 4, 3, h2),
-            *ROW(OCC, 14 + W * .47, y + h2 + 3, s - 4, 3, h2)]
+    if W < 300:                                     # 좁으면 정면 아래에 네 장
+        s = (W - 29) / 4
+        f = (H - 15 - y - s * .75) * 4 / 3
+        return [P("io.front", (W - f) / 2, y, f), *ROW(["io.right", "io.left", *OCC], 10, H - 12 - s * .75, s)]
+    s = (W - 31) / 4                                # 정면의 높이 = 두 줄의 높이
+    f = s * 2 + 4
+    y += (H - 12 - y - f * .75) / 2
+    return [P("io.front", 10, y, f), *ROW(["io.right", "io.left"], 14 + f, y, s), *ROW(OCC, 14 + f, y + s * .75 + 3, s)]
 
 
 def _intraoral(W, M):
@@ -230,7 +242,7 @@ def _visit(W, M):
     r5 = (W - 22) / 5
     side = W * .25
     sw = (W - side - 20) / 3
-    fw = W * .32
+    fw = min(W * .32, (H - 36) * .75) if W < 300 else 108
     fs = (W - fw - 28) / 3
     bar = min(w, 94)
     cmpw = (W - 52) / 5
@@ -263,9 +275,9 @@ def _visit(W, M):
         "v15": [T(f"{DATE}  {NO}", 8, 15, 8, True, 130), P("io.upper", 8, 24, 97), P("io.lower", 8, 100, 97),
                 *[P(t, 109, 24 + i * 50, 64, 48) for i, t in enumerate(TOP)], MEMO(179, 24, W - 187, 148)],
         "v5": [*top, *grid, X("파노라마", x3, 25 + h, w, h)],
-        "v10": [*top, F("f", 10, 24, fw, H - 36), *ROW(TOP, 16 + fw, 24, fs, 2),
+        "v10": [*top, F("f", 10, 24, fw), *ROW(TOP, 16 + fw, 24, fs, 2),
                 *ROW(OCC, 16 + fw, 27 + fs * .75, fs, 2), MEMO(16 + fw, 34 + fs * 1.5, W - fw - 26, H - 46 - fs * 1.5)],
-        "v16": [*top, *grid, F("f", x3, 25 + h, w / 2 - 1, h), F("s", x3 + w / 2 + 1, 25 + h, w / 2 - 1, h)],
+        "v16": [*top, *grid, F("f", x3, 25 + h, w / 2 - 1), F("s", x3 + w / 2 + 1, 25 + h, w / 2 - 1)],
         "v8": [e for i, (n, tags, d) in enumerate([("초진", [f"first.{t}" for t in IO5], "{first_date}"), ("오늘", IO5, DATE)])
                for e in (T(n, 6, 54 + i * 78, 7.5, True, 28), *ROW(tags, 32, 24 + i * 78, cmpw, 2),
                          T(d, 32, 34 + cmpw * .75 + i * 78, 7))],
@@ -297,7 +309,7 @@ def _xray(W, M):
         "x10": [e for i, (n, t, d) in enumerate([("초진", "first.x.세팔로", "{first_date}"), ("오늘", "x.세팔로", DATE)]) for e in (
             P(t, 10 + i * (W / 2 - 6), 26, W / 2 - 14, 128, fit="whole"), T(n, 10 + i * (W / 2 - 6), 18, 8, True),
             T(d, 10 + i * (W / 2 - 6), 166, 7.5))],
-        "x9": [X("파노라마", 10, 8, in_w, 96), *ROW(TOP, 10, 108, (W - 26) / 3, 3, 60)],
+        "x9": [X("파노라마", 10, 8, in_w, 96), *ROW(TOP, (W - min(80, in_w / 3 - 2) * 3 - 6) / 2, 108, min(80, in_w / 3 - 2))],
     }, [("x1", "파노라마"), ("x4", "세팔로"), ("x2", "파노라마 + 세팔로"), ("x3", "파노라마 + 메모"), ("x5", "세팔로 + 계측"),
         ("x7", "치근단"), ("x8", "CBCT"), ("x6", "파노라마 비교"), ("x10", "세팔로 비교"), ("x9", "파노라마 + 구내")]
 

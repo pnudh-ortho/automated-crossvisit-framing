@@ -71,6 +71,7 @@ function hit(x, y){
   const L = cur().els, t = 5 / SCALE;
   for(let i = L.length - 1; i >= 0; i--){
     const e = L[i], m = e.t === "line" ? t : 0;
+    if(e.mark && !SEL.has(e.id)) continue;             // 넓게 깔려 있어 빈 곳을 누를 때마다 잡힌다 — 오른쪽 칸에서 고른다
     if(x >= e.x - m && x <= e.x + e.w + m && y >= e.y - m && y <= e.y + e.h + m){
       if(e.t === "line" && e.w && e.h && Math.abs((x - e.x) * e.h - (y - e.y) * e.w) / Math.hypot(e.w, e.h) > t) continue;
       return e;
@@ -110,7 +111,7 @@ function move(e){
   const snap = SNAP && !e.altKey; GUIDES = [];
   if(DRAG.k === "marq"){
     DRAG.r = {x: Math.min(x, DRAG.x), y: Math.min(y, DRAG.y), w: Math.abs(dx), h: Math.abs(dy)};
-    SEL = new Set([...DRAG.add, ...cur().els.filter(o => o.x < DRAG.r.x + DRAG.r.w && DRAG.r.x < o.x + o.w && o.y < DRAG.r.y + DRAG.r.h && DRAG.r.y < o.y + o.h).map(o => o.id)]);
+    SEL = new Set([...DRAG.add, ...cur().els.filter(o => !o.mark && o.x < DRAG.r.x + DRAG.r.w && DRAG.r.x < o.x + o.w && o.y < DRAG.r.y + DRAG.r.h && DRAG.r.y < o.y + o.h).map(o => o.id)]);
     DRAG.moved = true; return paint();
   }
   if(!DRAG.moved && Math.hypot(dx, dy) * SCALE < 3) return;
@@ -173,7 +174,8 @@ function paste(els){
   cur().els.push(...add); SEL = new Set(add.map(e => e.id)); done(); panel();
 }
 function remove(){
-  if(sel().some(e => e.t === "logo")) cur().nologo = true;
+  if(sel().some(e => e.t === "logo" && !e.mark)) cur().nologo = true;
+  if(sel().some(e => e.mark)) cur().nomark = true;
   cur().els = cur().els.filter(e => !SEL.has(e.id)); SEL.clear(); placeLogos(); done(); panel();
 }
 
@@ -184,7 +186,7 @@ function addEl(t){
     const ar = LOGO_AR.light || LOGO_AR.dark;
     if(!ar) return upload("#f-png", async f => { if(await sendLogo("light", f)){ DOC.logo.on = true; placeLogos(); commit(); addEl("logo"); } });
     delete cur().nologo; const b = logoSpot(cur(), ar);
-    cur().els = cur().els.filter(e => !(e.t === "logo" && e.auto));
+    cur().els = cur().els.filter(e => !(e.t === "logo" && e.auto && !e.mark));
     cur().els.push({id, t, ...(b || c(5, 5 / ar)), auto: false});
   }else{
     const have = new Set(cur().els.map(e => e.tag)), free = IO_TAGS.find(x => !have.has(x)) || "x.사진";
@@ -222,7 +224,7 @@ function panel(){
       <h4>넣는 때</h4><select class="in" data-sl="use">${[["first", "초진"], ["visit", "내원마다"], ["optional", "사진이 있을 때"]].map(([v, t]) => `<option value="${v}" ${v === sl.use ? "selected" : ""}>${t}</option>`).join("")}</select>
       <h4>이 장 배경</h4>${swatch("bg", sl.bg || "", true)}
       <h4>날짜</h4>${dateSel()}<h4>차수</h4>${btns("@visit", DOC.label.visit, [["num", "1, 2, 3"], ["letter", "A, B, C"], ["none", "없음"]])}
-      <div class="btns">${sl.nologo ? `<button class="lk" data-do="logo">로고 넣기</button>` : ""}<button class="lk" data-do="dupslide">장 복제</button>${DOC.slides.length > 1 ? `<button class="rd" data-do="delslide">장 삭제</button>` : ""}</div>`;
+      <div class="btns">${Object.keys(LOGOS).length ? `<button class="lk" data-do="mark">${sl.els.some(x => x.mark) ? "워터마크" : "워터마크 넣기"}</button>` : ""}${sl.nologo ? `<button class="lk" data-do="logo">로고 넣기</button>` : ""}<button class="lk" data-do="dupslide">장 복제</button>${DOC.slides.length > 1 ? `<button class="rd" data-do="delslide">장 삭제</button>` : ""}</div>`;
   }else if(!e){
     p.innerHTML = `<h3>${s.length}개</h3>${nums(bbox(s))}<h4>맞춤</h4><div class="op">${[["l", "왼쪽"], ["cx", "가운데"], ["r", "오른쪽"]].map(([k, t]) => `<button data-al="${k}">${t}</button>`).join("")}</div><div class="op" style="margin-top:6px">${[["t", "위"], ["cy", "중간"], ["b", "아래"]].map(([k, t]) => `<button data-al="${k}">${t}</button>`).join("")}</div>
       ${s.length > 2 ? `<h4>간격 같게</h4><div class="op"><button data-al="dx">가로</button><button data-al="dy">세로</button></div>` : ""}<h4>크기 같게</h4><div class="op"><button data-al="same">첫 칸처럼</button></div>${order}`;
@@ -230,7 +232,7 @@ function panel(){
     const own = e.tag && !IO_TAGS.includes(e.tag) && !/^(first\.)?(face\.\d|x\.)/.test(e.tag);
     const opts = [["구내", IO_TAGS], ["얼굴", [...Array(9)].map((_, i) => `face.${i + 1}`)], ["방사선 · 기타", XRAY.map(x => "x." + x)], ["초진 때 사진", [...IO_TAGS.map(t => "first." + t), "first.x.파노라마", "first.x.세팔로"]]];
     const known = opts.some(([, l]) => l.includes(e.tag));
-    p.innerHTML = `<h3>${ONE[e.t]}</h3>` + ({
+    p.innerHTML = `<h3>${e.mark ? "워터마크" : ONE[e.t]}</h3>` + ({
       photo: () => `<h4>태그</h4><select class="in" data-tag>${known || own ? "" : `<option selected value="${esc(e.tag)}">${esc(CS.tagName(e.tag))}</option>`}${opts.map(([g, l]) => `<optgroup label="${g}">${l.map(t => `<option value="${esc(t)}" ${t === e.tag ? "selected" : ""}>${esc(CS.tagName(t))}</option>`).join("")}</optgroup>`).join("")}<option value="+">+ 새 태그</option></select>
         ${nums(e)}<h4>비율</h4><div class="op">${[["4:3", 4 / 3], ["3:4", .75], ["1:1", 1]].map(([t, k]) => `<button data-ar="${k}" class="${Math.abs(e.w / e.h - k) < .01 ? "on" : ""}">${t}</button>`).join("")}<button data-free class="${[4 / 3, .75, 1].some(k => Math.abs(e.w / e.h - k) < .01) ? "" : "on"}">자유</button></div>
         ${/^(first\.)?x\./.test(e.tag) ? `<h4>사진 맞춤</h4>${btns("fit", e.fit || "fill", [["fill", "채우기"], ["whole", "전체 보기"]])}` : ""}
@@ -242,7 +244,7 @@ function panel(){
       line: () => `${nums(e)}<h4>방향</h4><div class="op"><button data-dir="h" class="${e.h ? "" : "on"}">가로</button><button data-dir="v" class="${e.w ? "" : "on"}">세로</button><button data-dir="d" class="${e.w && e.h ? "on" : ""}">대각선</button></div><h4>굵기</h4>${btns("lw", e.lw == null ? .75 : e.lw, [["0.75", "얇게"], ["1.5", "보통"], ["3", "굵게"]])}<h4>색</h4>${swatch("color", e.color || "ink")}`,
       table: () => `<h4>내용</h4><div class="rows">${e.rows.map((r, i) => `<div>${r.map((c, j) => `<input data-cell="${i},${j}" value="${esc(c)}">`).join("")}</div>`).join("")}</div><div class="btns" style="margin-top:9px"><button class="lk" data-tb="r+">+ 행</button><button class="lk" data-tb="c+">+ 열</button><button class="rd" data-tb="r-">− 행</button><button class="rd" data-tb="c-">− 열</button></div>${nums(e)}${fontBox(e)}<h4>첫 행 바탕</h4>${swatch("head", e.head || "", true)}`,
       logo: () => `<h4>파일</h4><button class="in" data-do="logofile" style="justify-content:space-between">${LOGOS.light || LOGOS.dark ? `<img src="${LOGOS.light || LOGOS.dark}" alt="" style="height:20px;max-width:110px;object-fit:contain">` : "PNG"}<span class="lk">변경</span></button>${nums(e)}
-        <h4>빠른 위치</h4><div class="op">${[["tl", "좌상"], ["tr", "우상"], ["bl", "좌하"], ["br", "우하"]].map(([k, t]) => `<button data-lp="${k}">${t}</button>`).join("")}</div><div class="op" style="margin-top:6px"><button data-do="auto" class="${e.auto ? "on" : ""}">자동 위치</button></div>
+        <h4>빠른 위치</h4><div class="op">${[["tl", "좌상"], ["tr", "우상"], ["bl", "좌하"], ["br", "우하"], ["cc", "가운데"]].map(([k, t]) => `<button data-lp="${k}">${t}</button>`).join("")}</div><div class="op" style="margin-top:6px"><button data-do="auto" class="${e.auto ? "on" : ""}">자동 위치</button></div>
         <h4>투명도</h4>${range("op", e.op == null ? 100 : e.op, 100, "%")}<h4>바탕</h4>${swatch("fill", e.fill || "", true)}<h4>적용</h4><div class="op"><button data-do="logoall">모든 장에 이 자리로</button></div>`,
     }[e.t])() + order;
   }
@@ -275,7 +277,7 @@ document.addEventListener("click", async ev => {
     if(d.tb === "r+"){ r.push(Array(n).fill("")); e.h = round(e.h + rh); } if(d.tb === "r-" && r.length > 1){ r.pop(); e.h = round(e.h - rh); }
     if(d.tb === "c+") r.forEach(x => x.push("")); if(d.tb === "c-" && n > 1) r.forEach(x => x.pop());
     e.cols = Array(r[0].length).fill(1 / r[0].length); done(); return panel(); }
-  if(d.lp){ const m = .45; e.x = round(d.lp[1] === "l" ? m : W - m - e.w); e.y = round(d.lp[0] === "t" ? m : H - m - e.h); e.auto = false; done(); return panel(); }
+  if(d.lp){ const m = .45; e.x = round(d.lp === "cc" ? (W - e.w) / 2 : d.lp[1] === "l" ? m : W - m - e.w); e.y = round(d.lp === "cc" ? (H - e.h) / 2 : d.lp[0] === "t" ? m : H - m - e.h); e.auto = false; done(); return panel(); }
   if(d.al){ align(d.al); done(); return panel(); }
   if(!d.do) return;
   const s = sel(), L = cur().els;
@@ -286,9 +288,15 @@ document.addEventListener("click", async ev => {
   if(d.do === "dupslide"){ const c = clone(cur()); c.els.forEach(x => x.id = nid()); DOC.slides.splice(++CUR, 0, c); commit(); render(); }
   if(d.do === "delslide"){ DOC.slides.splice(CUR, 1); CUR = Math.max(0, CUR - 1); SEL.clear(); placeLogos(); commit(); render(); }
   if(d.do === "logo"){ delete cur().nologo; DOC.logo.on = true; placeLogos(); commit(); render(); }
-  if(d.do === "auto"){ cur().els = L.filter(x => x.t !== "logo"); SEL.clear(); delete cur().nologo; DOC.logo.on = true; DOC.logo.pos = "auto"; placeLogos(); const g = cur().els.find(x => x.t === "logo"); if(g) SEL.add(g.id); else toast("빈 자리 없음"); done(); panel(); }
+  if(d.do === "mark"){
+    let m = L.find(x => x.mark);
+    if(!m){ m = markEl(LOGO_AR.light || LOGO_AR.dark); m.auto = !!DOC.logo.mark; delete cur().nomark; L.unshift(m); }
+    SEL = new Set([m.id]); done(); panel();
+  }
+  if(d.do === "auto" && e.mark){ Object.assign(e, markEl(LOGO_AR.light || LOGO_AR.dark, e.op), {id: e.id}); done(); return panel(); }
+  if(d.do === "auto"){ cur().els = L.filter(x => x.t !== "logo" || x.mark); SEL.clear(); delete cur().nologo; DOC.logo.on = true; DOC.logo.pos = "auto"; placeLogos(); const g = cur().els.find(x => x.t === "logo" && !x.mark); if(g) SEL.add(g.id); else toast("빈 자리 없음"); done(); panel(); }
   if(d.do === "logofile") upload("#f-png", async f => { if(await sendLogo("light", f)){ placeLogos(); commit(); render(); } });
-  if(d.do === "logoall"){ for(const x of DOC.slides) if(x !== cur()){ x.els = x.els.filter(q => q.t !== "logo"); delete x.nologo; x.els.push({...clone(e), id: nid(), auto: false}); } DOC.logo.on = true; commit(); render(); toast("적용됨"); }
+  if(d.do === "logoall"){ for(const x of DOC.slides) if(x !== cur()){ x.els = x.els.filter(q => q.t !== "logo" || !!q.mark !== !!e.mark); delete x[e.mark ? "nomark" : "nologo"]; x.els[e.mark ? "unshift" : "push"]({...clone(e), id: nid(), auto: false}); } if(e.mark) DOC.logo.mark = DOC.logo.mark || e.op; else DOC.logo.on = true; commit(); render(); toast("적용됨"); }
 });
 function align(k){
   const s = sel(), b = bbox(s);

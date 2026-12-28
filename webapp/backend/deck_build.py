@@ -69,6 +69,7 @@ class El(BaseModel):
     # logo
     auto: bool = False                        # 자동 위치를 쓰는 중 (화면이 다시 잡는다)
     op: float = Field(100, ge=0, le=100)      # 투명도 %
+    mark: bool = False                        # 워터마크 — 배경 뺀 그림을 연하게, 맨 뒤에
 
     @field_validator("id")
     @classmethod
@@ -93,6 +94,7 @@ class DocSlide(BaseModel):
     use: Literal["first", "visit", "optional"] = "first"
     bg: str | None = None                     # 이 장만 다른 배경
     nologo: bool = False                      # 이 장에서는 로고를 뺐다
+    nomark: bool = False                      # 이 장에서는 워터마크를 뺐다
     els: list[El] = Field([], max_length=300)
 
 
@@ -106,6 +108,7 @@ class LogoCfg(BaseModel):
     size: Literal["s", "m", "l"] = "m"
     pos: Literal["auto", "tl", "tr", "bl", "br"] = "auto"
     scope: Literal["all", "first"] = "all"
+    mark: float = Field(0, ge=0, le=100)      # 워터마크의 진하기 %. 0 이면 없다
 
 
 class Section(BaseModel):
@@ -273,11 +276,14 @@ class _Painter:
     def logo(self, slide, e: El, name: str, bg: str):
         """로고 PNG 를 칸 안에 비율 그대로. 어두운 배경인데 밝은 배경용뿐이면 흰 바탕을 깐다."""
         dark = is_dark(bg)
-        src = self.logos.get("dark" if dark else "light") or self.logos.get("light") or self.logos.get("dark")
+        src = (self.logos.get("mark_dark" if dark else "mark_light") if e.mark else
+               self.logos.get("dark" if dark else "light") or self.logos.get("light") or self.logos.get("dark"))
         if src is None:
             return
         fill = e.fill
-        if fill is None and dark and "dark" not in self.logos:
+        if e.mark:
+            pass                                 # 워터마크에는 바탕을 깔지 않는다
+        elif fill is None and dark and "dark" not in self.logos:
             fill = "FFFFFF"
         elif fill is None and not dark and "light" not in self.logos:
             fill = "1B1F24"
